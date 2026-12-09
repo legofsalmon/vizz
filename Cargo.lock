@@ -3686,7 +3686,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vizz-app"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3718,7 +3718,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-audio"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3729,14 +3729,14 @@ dependencies = [
 
 [[package]]
 name = "vizz-design"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "vizz-health"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "log",
  "serde",
@@ -3745,7 +3745,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-io"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "image",
@@ -3761,7 +3761,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-licence"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "log",
@@ -3773,7 +3773,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-midi"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "log",
@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-mod"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "image",
@@ -3797,7 +3797,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-osc"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "log",
  "rosc",
@@ -3806,14 +3806,14 @@ dependencies = [
 
 [[package]]
 name = "vizz-params"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "vizz-render"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3829,7 +3829,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-report"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "log",
  "ring",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-ui"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3864,7 +3864,7 @@ dependencies = [
 
 [[package]]
 name = "vizz-update"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "log",
