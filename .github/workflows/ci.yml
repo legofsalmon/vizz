@@ -14,7 +14,11 @@ env:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: on the 26.04 image (December 2026) the
+    # GPU tests segfault in lavapipe from mesa 26.2.4 (vizz_render, vizz_io
+    # and vizz-app each died with SIGSEGV, on main as well as on PRs). 24.04's
+    # mesa 25.2.8 runs them. Move on once a newer lavapipe runs them too.
+    runs-on: ubuntu-24.04
     env:
       # Fail rather than silently skip if the GPU tests find no adapter.
       VIZZ_REQUIRE_GPU: "1"
