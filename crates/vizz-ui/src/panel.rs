@@ -54,6 +54,13 @@ impl MidiView {
 /// directly so the panel keeps no privileged access of its own.
 #[derive(Default)]
 pub struct PanelActions {
+    /// Open the "Send out" sheet.
+    pub open_send: bool,
+    /// Show the machine's settings: from the sheet, on either screen.
+    pub open_setup: bool,
+    /// Fill this display with the picture alone, by its place in
+    /// [`PanelState::displays`].
+    pub full_screen: Option<usize>,
     /// New show, open, save as, rename, delete. Carried on the panel's
     /// actions rather than its own return value because both screens
     /// offer the menu and the app applies one merged set.
@@ -284,6 +291,9 @@ pub struct PanelState {
     /// The picture going out, and its aspect. Filled in by the GUI, which
     /// holds the texture.
     pub picture: Option<(egui::TextureId, f32)>,
+    /// The displays the picture could fill, by name. Read only while the
+    /// "Send out" sheet is up.
+    pub displays: Vec<String>,
     /// Name of the cloud in each slot, in slot order. This is how a cloud
     /// is chosen at all — the slot numbers alone are meaningless once
     /// anything has been loaded, so the names are the control.
@@ -356,6 +366,7 @@ impl Default for PanelState {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             update_available: Default::default(),
             update: Default::default(),
             licence: None,
@@ -547,14 +558,6 @@ pub fn draw(
             });
             ui.data_mut(|d| d.insert_temp(setup_id(), to));
             ui.separator();
-            // A copy waiting on a licence has one thing to do, so it is the
-            // first thing here and it cannot be folded away. Once licensed
-            // it goes back among the machine settings.
-            if let Some(licence) = state.licence.as_ref().filter(|l| l.locked) {
-                ui.label(egui::RichText::new("Licence").strong());
-                licence_section(ui, licence, &mut actions.licence);
-                ui.separator();
-            }
             if state.expand_sections {
                 setup_sections(ui, registry, state, modulation, actions);
                 params_section(ui, registry, state, modulation, ranges, actions);
@@ -570,6 +573,30 @@ pub fn draw(
     actions
 }
 
+pub(crate) const SETUP_OUTPUTS: &str = "outputs";
+pub(crate) const SETUP_AUDIO: &str = "audio";
+
+fn wanted_id() -> egui::Id {
+    egui::Id::new("setup-wanted")
+}
+
+/// Show the machine's settings with this section open.
+pub(crate) fn open_setup(ctx: &egui::Context, section: &'static str) {
+    ctx.data_mut(|d| {
+        d.insert_temp(setup_id(), true);
+        d.insert_temp(wanted_id(), section);
+    });
+}
+
+/// `Some(true)` for the one section somebody was sent to, once.
+fn wanted(ui: &egui::Ui, section: &'static str) -> Option<bool> {
+    ui.data_mut(|d| {
+        let here = d.get_temp::<&'static str>(wanted_id()) == Some(section);
+        here.then(|| d.remove::<&'static str>(wanted_id()))
+    })
+    .map(|_| true)
+}
+
 /// Whether the column shows the machine's settings rather than the look's.
 pub(crate) fn setup_id() -> egui::Id {
     egui::Id::new("desk-setup")
@@ -583,6 +610,10 @@ fn top_bar(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
     ui.horizontal_wrapped(|ui| {
         if crate::desk::view_switch(ui, crate::desk::View::Build).is_some() {
             actions.open_performance = true;
+        }
+        ui.add_space(6.0);
+        if crate::send::button(ui) {
+            actions.open_send = true;
         }
         ui.add_space(6.0);
         edits_row(ui, &state.edits, actions);
@@ -601,9 +632,11 @@ fn setup_sections(
     actions: &mut PanelActions,
 ) {
     cluster(ui, "SIGNAL");
+    let sent = wanted(ui, SETUP_OUTPUTS);
     egui::CollapsingHeader::new("outputs")
         .id_salt("outputs")
         .default_open(state.expand_sections)
+        .open(sent)
         .show(ui, |ui| {
             outputs_section(ui, state, actions);
             ui.separator();
@@ -617,9 +650,11 @@ fn setup_sections(
         .id_salt("video-in")
         .default_open(state.expand_sections)
         .show(ui, |ui| video_section(ui, state, actions));
+    let sent = wanted(ui, SETUP_AUDIO);
     egui::CollapsingHeader::new("audio")
         .id_salt("audio")
         .default_open(state.expand_sections)
+        .open(sent)
         .show(ui, |ui| audio_section(ui, state, actions));
     egui::CollapsingHeader::new("midi")
         .id_salt("midi")
@@ -635,11 +670,22 @@ fn setup_sections(
         .id_salt("health")
         .default_open(state.expand_sections)
         .show(ui, |ui| health_section(ui, state));
-    if let Some(licence) = state.licence.as_ref().filter(|l| !l.locked) {
+    if let Some(licence) = &state.licence {
         egui::CollapsingHeader::new("licence")
             .id_salt("licence")
             .default_open(state.expand_sections)
-            .show(ui, |ui| licence_section(ui, licence, &mut actions.licence));
+            .show(ui, |ui| {
+                if !licence.locked {
+                    licence_section(ui, licence, &mut actions.licence);
+                    return;
+                }
+                // The question is asked where the picture goes out, and
+                // only there: two forms would hold two half-typed keys.
+                ui.label(&licence.snapshot.headline.text);
+                if ui.button("Enter a key or start a trial…").clicked() {
+                    actions.open_send = true;
+                }
+            });
     }
     if let Some(help) = state.help.as_ref() {
         egui::CollapsingHeader::new("help & feedback")
@@ -733,7 +779,8 @@ fn status_strip(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAction
                 h.frame_avg_ms, h.frame_p95_ms, h.over_budget_window_pct
             ));
         }
-        for out in &state.outputs {
+        let locked = state.licence.as_ref().is_some_and(|l| l.locked);
+        for out in state.outputs.iter().filter(|_| !locked) {
             dot(ui, out.live, if out.live { GOOD } else { WARN }).on_hover_text(&out.name);
             whole(ui, &out.name);
         }
@@ -1126,11 +1173,10 @@ fn tone_colour(tone: vizz_licence::Tone) -> egui::Color32 {
 fn licence_banner(ui: &mut egui::Ui, state: &PanelState) {
     let Some(view) = &state.licence else { return };
     let snap = &view.snapshot;
+    // A copy that cannot send yet says so where sending is: it is not a
+    // fault, and nothing on this screen is missing.
     let line = if view.locked {
-        Some((
-            vizz_design::state::ARMED,
-            "nothing is being sent until a trial or a licence key is entered".to_string(),
-        ))
+        None
     } else if view.marked {
         Some((WARN, format!("{} — the output carries the VIZZ mark · see licence, below", snap.headline.text)))
     } else if matches!(snap.status, vizz_licence::Status::UpdateRequired | vizz_licence::Status::CheckInRequired)
@@ -1154,7 +1200,7 @@ fn licence_banner(ui: &mut egui::Ui, state: &PanelState) {
 /// The key field's id: stable, so a test can put the cursor in it.
 const LICENCE_KEY_FIELD: &str = "licence-key-field";
 
-fn licence_section(ui: &mut egui::Ui, view: &LicenceView, actions: &mut LicenceActions) {
+pub(crate) fn licence_section(ui: &mut egui::Ui, view: &LicenceView, actions: &mut LicenceActions) {
     let snap = &view.snapshot;
     ui.label(
         egui::RichText::new(&snap.headline.text)
@@ -1179,7 +1225,7 @@ fn licence_section(ui: &mut egui::Ui, view: &LicenceView, actions: &mut LicenceA
     }
     if view.locked {
         ui.label(
-            egui::RichText::new("start a trial or enter a key and the output starts at once")
+            egui::RichText::new("then choose below where it goes")
                 .small()
                 .color(vizz_design::ink::SECONDARY),
         );
@@ -2853,14 +2899,8 @@ fn outputs_section(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAct
             ui.label(&out.name);
         });
     }
-    // Read off the roster rather than carried separately, so the box can
-    // never disagree with the dot above it.
-    let was = state.outputs.iter().any(|o| o.name.starts_with("ndi:"));
-    let mut on = was;
-    ui.add(vizz_design::controls::Switch::new(&mut on, "send over NDI"))
-        .on_hover_text("publish the output as an NDI source on the network; needs the NDI runtime from ndi.video");
-    if on != was {
-        actions.ndi_output = Some(on);
+    if ui.button("Send out…").on_hover_text("choose where the picture goes").clicked() {
+        actions.open_send = true;
     }
 }
 

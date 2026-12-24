@@ -120,7 +120,10 @@ pub(crate) fn lay_out(
             .resizable(true)
             .default_size(CONTROLS_W)
             .size_range(300.0..=(screen.width() * 0.5).max(300.0))
-            .show(&mut root, |ui| controls(ui, actions));
+            .show(&mut root, |ui| {
+                spot(ui, crate::guide::Spot::Controls);
+                controls(ui, actions);
+            });
         strip(&mut root, actions);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(surface::GROOVE))
@@ -141,7 +144,15 @@ pub(crate) fn lay_out(
     }
     egui::CentralPanel::default()
         .frame(ground(surface::BASE))
-        .show(&mut root, |ui| controls(ui, actions));
+        .show(&mut root, |ui| {
+            spot(ui, crate::guide::Spot::Controls);
+            controls(ui, actions);
+        });
+}
+
+/// Say where a part of the screen is, for the first steps to point at.
+fn spot(ui: &egui::Ui, spot: crate::guide::Spot) {
+    crate::guide::here(ui.ctx(), spot, ui.max_rect().expand(space::SECTION));
 }
 
 fn picture(ui: &mut egui::Ui, state: &PanelState) {
@@ -162,6 +173,7 @@ fn picture(ui: &mut egui::Ui, state: &PanelState) {
 /// The looks, as pictures in a row, and the field that saves the one on
 /// screen among them.
 fn looks(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
+    let top = ui.next_widget_position().y;
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new("Looks").size(text::BODY).strong().color(ink::PRIMARY));
         ui.add_space(space::INSET);
@@ -227,6 +239,9 @@ fn looks(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
             actions.clear_slot_binding = asked.clear_slot_binding;
         }
     });
+    let mut at = ui.min_rect();
+    at.min.y = top;
+    crate::guide::here(ui.ctx(), crate::guide::Spot::Looks, at.expand(space::INSET));
 }
 
 #[cfg(test)]

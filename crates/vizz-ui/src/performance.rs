@@ -171,6 +171,8 @@ pub struct PerformanceActions {
     pub fader_count_changed: Option<bool>,
     /// Leave the performance layout.
     pub exit: bool,
+    /// Open the "Send out" sheet.
+    pub open_send: bool,
     /// The controls are standing aside so the output can be seen. Read
     /// by the app so the toggle's state is inspectable rather than
     /// buried in egui memory.
@@ -427,6 +429,11 @@ fn stand_id() -> egui::Id {
 /// Where the peek toggle's state lives between frames.
 fn peek_id() -> egui::Id {
     egui::Id::new("performance-peek")
+}
+
+/// The controls are standing aside so the picture can be watched.
+pub(crate) fn peeking(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(peek_id())).unwrap_or(false)
 }
 
 pub fn draw(
@@ -2227,6 +2234,10 @@ fn status_strip(
         // to be readable before any of them are.
         if crate::desk::view_switch(ui, crate::desk::View::Play).is_some() {
             actions.exit = true;
+        }
+        ui.add_space(12.0);
+        if crate::send::button(ui) {
+            actions.open_send = true;
         }
         ui.add_space(12.0);
         crate::project_bar::chip(ui, state.project, &mut actions.project);

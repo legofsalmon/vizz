@@ -175,7 +175,7 @@ Syphon it is loaded at runtime, so the binary builds and runs without it
 and the output simply reports itself unavailable. Set `VIZZ_NDI_RUNTIME`
 to point at the library explicitly if it lives somewhere unusual.
 
-Or tick **send over NDI** in the panel's outputs section, which is
+Or press **Send out** and turn NDI on there, which is
 remembered for the next launch. `--ndi` turns it on for a launch whatever
 the panel last said.
 
@@ -265,6 +265,9 @@ drop frames — PNG encoding at 1080p60 is at the edge of one core — and
 the counters say exactly how many.
 
 ### Fullscreen
+
+**Send out → Full screen** fills a display with the picture alone; with more
+than one display it asks which. **Esc** brings the controls back.
 
 **F11** goes fullscreen on the monitor the window is on — drag the
 preview to the projector first. The first **Esc** leaves fullscreen;
@@ -1080,6 +1083,16 @@ leaves the picture.
 **Build and Play** are the two screens, and the switch between them is at the
 start of the top line on both. `P` does the same.
 
+**Send out** is beside the switch: a projector or second display, Syphon, NDI
+and ST 2110, with what each one reaches and whether it is getting frames.
+Everything works on this computer's own screen without a licence. A trial or a
+key is asked for there, when the picture is about to go somewhere else or be
+recorded, and a picture shown alone without one carries the VIZZ mark.
+
+**The first launch has four steps**, one at a time over the picture: pick a
+look, let it hear the music, change one thing, send it out. Doing a step moves
+it on. They can be skipped, and `?` has a button to show them again.
+
 **Press a look's picture to open it.** Every look vizz comes with has one from
 the first launch. The field above the row saves what is on screen as a new
 look, or replaces the one you name. Right-click a picture to rename the look,
@@ -1096,7 +1109,7 @@ Everything the panel shows is generated from the parameter table, so
 registering a parameter gives it a control automatically and the GUI can
 never drift out of sync with the OSC surface.
 
-**One line stays visible along the top**: the switch, undo and redo, the look
+**One line stays visible along the top**: the switch, Send out, undo and redo, the look
 that is open and how far you have moved it, then frame rate, an indicator per
 output, audio input, tempo, and tap.
 
@@ -1157,7 +1170,7 @@ T          tap the tempo — three taps set it
 /          find a control
 Ctrl/⌘ Z   undo your last change; with shift, or Ctrl Y, redo it
 ?          the shortcut list, on screen
-F11        fullscreen on the window's monitor
+F11        fullscreen on the window's monitor, controls and all
 Esc        leave fullscreen; otherwise quit (twice)
 ```
 

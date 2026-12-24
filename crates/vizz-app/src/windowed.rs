@@ -852,7 +852,7 @@ impl App {
         // texture up front. Re-pointed on every resize.
         gui.set_output_texture(&ctx.device, &output.view, ow, oh);
 
-        let watermark = self.session.marked().then(|| {
+        let watermark = (self.session.restriction() != vizz_licence::Restriction::None).then(|| {
             vizz_render::watermark::Watermark::new(
                 &ctx.device,
                 &ctx.queue,
@@ -1052,7 +1052,7 @@ impl App {
         state.vector_print = vizz_render::vector::VectorScene::new(&state.ctx, format);
         // The mark is laid out for the master's size and built for its
         // format, so it is remade with it.
-        state.watermark = self.session.marked().then(|| {
+        state.watermark = (self.session.restriction() != vizz_licence::Restriction::None).then(|| {
             vizz_render::watermark::Watermark::new(
                 &state.ctx.device,
                 &state.ctx.queue,
@@ -1528,11 +1528,11 @@ impl App {
             self.licence_revision = revision;
             let was_locked = self.session.locked();
             if self.session.relax(restriction) {
-                if !self.session.marked() {
+                if self.session.restriction() == vizz_licence::Restriction::None {
                     state.watermark = None;
                 }
                 state.gui.notify_info(if was_locked {
-                    "licensed — the output is live"
+                    "licensed — the picture can go out"
                 } else {
                     "licensed — the mark is off the output"
                 });
@@ -1686,11 +1686,12 @@ impl App {
         );
         // The licence, last into the master so everything downstream of it
         // — preview, thumbnail, Syphon, NDI, recording — carries the same
-        // frame. A locked session shows black behind the licence panel and
-        // sends nothing at all (below).
-        if self.session.locked() {
-            vizz_render::watermark::blackout(&mut encoder, &state.output.view);
-        } else if let Some(mark) = &state.watermark {
+        // frame. A locked session sends nothing at all (below) and shows
+        // its picture on this screen; once the picture has the window to
+        // itself, that screen may be a projector, and it is marked.
+        let marked = self.session.marked()
+            || (self.session.locked() && state.gui.picture_alone());
+        if let Some(mark) = state.watermark.as_ref().filter(|_| marked) {
             mark.draw(&mut encoder, &state.output.view);
         }
 
@@ -1830,7 +1831,7 @@ impl App {
         // The first-launch card, and what it leaves behind: once it has
         // been seen, it has been seen.
         if std::mem::take(&mut self.welcome_pending) {
-            state.gui.welcome = true;
+            state.gui.welcome();
         }
         // The after-a-crash question, on the first frame: by now the show,
         // the look and the outputs are back, so answering it is never
@@ -1912,7 +1913,12 @@ impl App {
             // Real liveness, from the slot roster. The `live: true` this
             // replaces was hardcoded, which made the dead-output warning
             // both UIs carefully draw unreachable code.
-            let outputs_status: Vec<OutputStatus> = state.outputs.status();
+            let mut outputs_status: Vec<OutputStatus> = state.outputs.status();
+            // The senders are up while the session waits on a licence, and
+            // are handed nothing.
+            if self.session.locked() {
+                outputs_status.iter_mut().for_each(|o| o.live = false);
+            }
             refresh_midi_view(&self.midi, &self.midi_shared, &mut self.midi_view);
             // Controllers, as transitions — including the first one seen,
             // because a controller the app recognised and mapped in
@@ -2017,6 +2023,7 @@ impl App {
                 outputs: outputs_status,
                 frame_times_ms: Vec::new(),
                 frame_budget_ms: 1000.0 / 60.0,
+                displays: if state.gui.send_open { displays(&state.window) } else { Vec::new() },
                 midi: self.midi_view.clone(),
                 audio: {
                     let st = &self.engine.audio.state;
@@ -2447,6 +2454,10 @@ impl App {
                 // references.
                 pending_output = actions.output_setup;
                 pending_ndi = actions.ndi_output;
+                if let Some(monitor) = actions.full_screen {
+                    let on = state.window.available_monitors().nth(monitor);
+                    state.window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(on)));
+                }
                 pending_text_cloud = actions.text_cloud.clone();
                 pending_generate = actions.generate_cloud.clone();
                 // Same deferral, for the same reason: see the bottom of
@@ -2523,11 +2534,11 @@ impl App {
         // after it has been published rather than before: a photograph is
         // a convenience and the feed is not.
         //
-        // Not while the master carries the licence mark or is black: a
+        // Not while the master carries the licence mark: a
         // tile keeps its picture for good, and a licence entered later
         // should not leave the mark baked into the library. A picture
         // asked for meanwhile waits and is taken once the mark is off.
-        if self.session.restriction() == vizz_licence::Restriction::None {
+        if !marked {
             self.thumbs.tick(&state.ctx.device, &state.ctx.queue, publish);
         }
         // Recording rides the same eight-bit master the senders get. The
@@ -2560,7 +2571,8 @@ impl App {
             self.params.registry.set(self.params.record_active, 0.0);
             state
                 .gui
-                .notify_error("nothing is recorded until a trial or a licence key is entered");
+                .notify_info("recording needs a trial or a licence key");
+            state.gui.send_open = true;
         }
         let want_recording = self.params.registry.target(self.params.record_active) >= 0.5;
         match (&mut self.recorder, want_recording) {
@@ -2810,10 +2822,11 @@ impl App {
             {
                 // In fullscreen the first Escape leaves fullscreen — the
                 // standard meaning, and strictly safer than arming quit.
-                if let Some(state) = &self.state
+                if let Some(state) = &mut self.state
                     && state.window.fullscreen().is_some()
                 {
                     state.window.set_fullscreen(None);
+                    state.gui.come_back();
                     if let Err(e) = crate::settings::save_fullscreen(false) {
                         log::warn!("could not remember the fullscreen choice: {e:#}");
                     }
@@ -3258,6 +3271,19 @@ fn apply_audio_actions(
     {
         log::warn!("could not remember the audio bands: {e:#}");
     }
+}
+
+/// The displays the picture could fill, by the name the system gives each.
+fn displays(window: &Window) -> Vec<String> {
+    window
+        .available_monitors()
+        .enumerate()
+        .map(|(i, m)| {
+            let size = m.size();
+            let name = m.name().unwrap_or_else(|| format!("Display {}", i + 1));
+            format!("{name} · {} × {}", size.width, size.height)
+        })
+        .collect()
 }
 
 /// The preset list the panel shows: built-ins first, then whatever is on
@@ -4627,13 +4653,20 @@ pub fn run(params: Arc<AppParams>, mut opts: WindowedOpts) -> Result<()> {
     let launch_status = licence.verdict().status;
     let session = vizz_licence::Session::begin(licence.restriction(vizz_licence::POLICY));
     if session.locked() {
-        // Opens on the licence section, whatever the flags and the last
-        // screen said: it is the only thing a locked copy can do.
+        // With its controls, whatever the flags said: "Send out" is where
+        // the licence is asked for.
         opts.show_gui = true;
-        startup_notes.push((
-            true,
-            "vizz needs a licence or a trial before it sends any output — see licence, in the panel".into(),
-        ));
+        // Somebody whose trial ended last night is about to do a show. A
+        // first launch has nothing to be warned about.
+        if launch_status != vizz_licence::Status::Invalid {
+            startup_notes.push((
+                true,
+                format!(
+                    "{} — the picture stays on this screen until a licence is entered under Send out",
+                    licence.snapshot().map_or_else(|| "No licence".into(), |s| s.headline.text),
+                ),
+            ));
+        }
         log::warn!("licence: {} — nothing is published until a trial or a key is entered", launch_status.as_str());
     } else if session.marked() {
         log::warn!("licence: {} — the output carries the mark", launch_status.as_str());
@@ -4698,9 +4731,7 @@ pub fn run(params: Arc<AppParams>, mut opts: WindowedOpts) -> Result<()> {
         presentable: true,
         startup_notes,
         welcome_pending: !restored.welcomed && opts_show_gui,
-        // A locked copy opens on the panel, where the licence section is,
-        // not on the play screen.
-        start_on_stage_pending: restored.start_on_stage && opts_show_gui && !session.locked(),
+        start_on_stage_pending: restored.start_on_stage && opts_show_gui,
         takes_root: crate::settings::takes_root().display().to_string(),
         audio_live: None,
         midi_ports_seen: Vec::new(),
