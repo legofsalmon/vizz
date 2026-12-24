@@ -16,6 +16,8 @@ const VERTEX_SIZE: u64 = 20;
 
 pub struct EguiRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// The same, for `external`: see `fs_picture` in the shader.
+    picture_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
@@ -109,7 +111,7 @@ impl EguiRenderer {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |fragment: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("egui-pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -140,7 +142,7 @@ impl EguiRenderer {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fragment),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     // egui colours are premultiplied.
@@ -169,7 +171,8 @@ impl EguiRenderer {
 
         let (vertex_capacity, index_capacity) = (1024 * VERTEX_SIZE, 1024 * 4);
         Self {
-            pipeline,
+            pipeline: pipeline("fs_main"),
+            picture_pipeline: pipeline("fs_picture"),
             uniform_buffer,
             uniform_bind_group,
             texture_layout,
@@ -184,7 +187,10 @@ impl EguiRenderer {
         }
     }
 
-    /// Apply egui's texture deltas. Must run before `render` for the frame.
+    fn knows(&self, id: &egui::TextureId) -> bool {
+        self.textures.contains_key(id) || self.external.contains_key(id)
+    }
+
     /// Point `id` at a texture this renderer does not own.
     ///
     /// Called when the master texture is created or resized, not per
@@ -210,6 +216,7 @@ impl EguiRenderer {
         self.external.insert(id, bind_group);
     }
 
+    /// Apply egui's texture deltas. Must run before `render` for the frame.
     pub fn update_textures(
         &mut self,
         device: &wgpu::Device,
@@ -324,7 +331,7 @@ impl EguiRenderer {
                 log::debug!("skipping unsupported egui callback primitive");
                 continue;
             };
-            if mesh.indices.is_empty() || !self.textures.contains_key(&mesh.texture_id) {
+            if mesh.indices.is_empty() || !self.knows(&mesh.texture_id) {
                 continue;
             }
             let base_vertex = (all_vertices.len() as u64 / VERTEX_SIZE) as i32;
@@ -361,16 +368,15 @@ impl EguiRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
 
         for (texture_id, clip, index_start, index_count, base_vertex) in draws {
-            let bind_group = match self.textures.get(&texture_id) {
-                Some((_, bind_group)) => bind_group,
+            let (pipeline, bind_group) = match self.textures.get(&texture_id) {
+                Some((_, bind_group)) => (&self.pipeline, bind_group),
                 None => match self.external.get(&texture_id) {
-                    Some(bind_group) => bind_group,
+                    Some(bind_group) => (&self.picture_pipeline, bind_group),
                     None => continue,
                 },
             };
@@ -388,6 +394,7 @@ impl EguiRenderer {
                 continue; // fully clipped
             }
             pass.set_scissor_rect(x, y, w, h);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(1, bind_group, &[]);
             pass.draw_indexed(index_start..index_start + index_count, base_vertex, 0..1);
         }
@@ -548,7 +555,78 @@ mod tests {
         );
     }
 
+    /// The master, drawn inside the interface, is the picture: there, and
+    /// the same colours. Every mesh with a texture egui did not upload was
+    /// dropped, so the pane it belonged in was simply empty; and the
+    /// master is sampled as light, not as the bytes an atlas is.
+    #[test]
+    fn the_picture_is_drawn_in_its_own_colours() {
+        let Some((device, queue)) = gpu() else { return };
+        let texture = |usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage,
+                view_formats: &[],
+            })
+        };
+        // Half-transparent, as a master is wherever its paper is: that is
+        // for whoever layers it, and is not for this screen to see through.
+        let master = texture(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        queue.write_texture(
+            master.as_image_copy(),
+            &[200, 100, 30, 128].repeat((W * H) as usize),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(W * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+        );
+        let target = texture(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let mut renderer = EguiRenderer::new(&device, FORMAT);
+        let id = egui::TextureId::User(1);
+        renderer.set_external(&device, id, &master.create_view(&Default::default()));
+
+        let full = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(W as f32, H as f32));
+        let mut mesh = egui::Mesh::with_texture(id);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        mesh.add_rect_with_uv(full, uv, egui::Color32::WHITE);
+        let drawn = [egui::ClippedPrimitive {
+            clip_rect: full,
+            primitive: egui::epaint::Primitive::Mesh(mesh),
+        }];
+        let mut enc = device.create_command_encoder(&Default::default());
+        let view = target.create_view(&Default::default());
+        renderer.render(&device, &queue, &mut enc, &view, &drawn, [W, H], 1.0).expect("drawing");
+        queue.submit([enc.finish()]);
+
+        let mut wrong = 0;
+        read(&device, &queue, &target, |px| {
+            let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
+            wrong += usize::from(!(near(px[0], 200) && near(px[1], 100) && near(px[2], 30)));
+        });
+        assert_eq!(wrong, 0, "pixels that are not the picture's");
+    }
+
     fn count_non_black(device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture) -> usize {
+        let mut count = 0;
+        read(device, queue, tex, |px| {
+            count += usize::from(px[0] > 8 || px[1] > 8 || px[2] > 8);
+        });
+        count
+    }
+
+    fn read(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tex: &wgpu::Texture,
+        mut each: impl FnMut(&[u8; 4]),
+    ) {
         const ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded = (W * 4).div_ceil(ALIGN) * ALIGN;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -580,15 +658,11 @@ mod tests {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
         let data = slice.get_mapped_range().unwrap();
-        let count = (0..H as usize)
-            .flat_map(|row| {
-                let start = row * padded as usize;
-                data[start..start + (W * 4) as usize].as_chunks::<4>().0.iter()
-            })
-            .filter(|px| px[0] > 8 || px[1] > 8 || px[2] > 8)
-            .count();
+        for row in 0..H as usize {
+            let start = row * padded as usize;
+            data[start..start + (W * 4) as usize].as_chunks::<4>().0.iter().for_each(&mut each);
+        }
         drop(data);
         buffer.unmap();
-        count
     }
 }
