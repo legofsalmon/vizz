@@ -230,7 +230,7 @@ pub(crate) fn detail(ui: &mut egui::Ui, registry: &ParamRegistry, row: &Row, qui
         ui.horizontal(|ui| {
             // Not in Play: those are flashes and blackouts, and the hand
             // that wants one is already on it.
-            if row.entry.is_some_and(|e| e.stage != "Play") && !quiet {
+            if row.entry.is_some_and(|e| e.stage != "Live") && !quiet {
                 show_me(ui, registry, row.id);
             }
             ui.label(

@@ -32,6 +32,10 @@ use crate::panel::{AudioView, MidiView, OutputStatus};
 // Local aliases into the design system, kept because this module says
 // `INK` several dozen times and the short names read better in layout
 // code. The values live in `vizz-design` — one place, every screen.
+/// How dark the ground is behind words drawn on a look's picture.
+/// Nearly solid: the window blends in linear light, where three quarters
+/// black over a white picture is still a mid grey.
+const SCRIM: u8 = 240;
 const INK: Color32 = vizz_design::ink::PRIMARY;
 const INK_2: Color32 = vizz_design::ink::SECONDARY;
 const INK_3: Color32 = vizz_design::ink::TERTIARY;
@@ -200,6 +204,8 @@ pub struct PerformanceActions {
     /// Begin renaming this preset. A tile cannot hold a text field, so
     /// the stage hands the name to the panel's field and the panel opens.
     pub preset_rename_start: Option<String>,
+    /// Delete this look, asked for twice.
+    pub preset_delete: Option<String>,
     /// The audio input picked on the strip: a device by name, or `None`
     /// inside the `Some` for the system default. Takes the panel's path.
     pub audio_device: Option<Option<String>>,
@@ -273,7 +279,7 @@ fn column_width(inner_w: f32, desk: bool) -> f32 {
 /// the whole point of looking is to see the framing you are about to
 /// send, and a 16:9 master squeezed into a tall pane is a different
 /// composition from the one going out.
-fn letterbox(outer: egui::Rect, aspect: f32) -> egui::Rect {
+pub(crate) fn letterbox(outer: egui::Rect, aspect: f32) -> egui::Rect {
     if aspect <= 0.0 || outer.width() <= 0.0 || outer.height() <= 0.0 {
         return outer;
     }
@@ -1366,6 +1372,14 @@ fn preset_row(
         .copied()
         .filter(|f| state.presets.iter().any(|p| entry_family(p) == *f))
         .collect();
+    let tiles = Tiles {
+        midi: state.midi,
+        current: state.preset_current,
+        thumb_revision: state.thumb_revision,
+        pads: &state.grid.names,
+        size: vec2(TILE_W, TILE_H),
+        hint: "recall",
+    };
     // One family is not a grouping, it is a caption on the whole list. A
     // fresh install has only built-ins.
     let headed = present.len() > 1;
@@ -1424,7 +1438,7 @@ fn preset_row(
                                 if entry_family(entry) != family {
                                     continue;
                                 }
-                                preset_tile(ui, state, actions, i, entry, family);
+                                preset_tile(ui, &tiles, actions, i, entry, family);
                             }
                         }
                     });
@@ -1488,7 +1502,7 @@ fn start_first_layer(
 
 /// What a listed look was built on. A built-in says so itself, whatever
 /// the source cache has to say about a user file of the same name.
-fn entry_family(entry: &crate::PresetEntry) -> vizz_mod::preset::Family {
+pub(crate) fn entry_family(entry: &crate::PresetEntry) -> vizz_mod::preset::Family {
     if entry.builtin {
         return vizz_mod::preset::Family::Builtin;
     }
@@ -1536,14 +1550,14 @@ fn drag_ghost(ui: &egui::Ui, name: &str) {
 }
 
 /// One preset, as a tile.
-fn preset_tile(
+pub(crate) fn preset_tile(
     ui: &mut egui::Ui,
-    state: &PerformanceState<'_>,
+    state: &Tiles<'_>,
     actions: &mut PerformanceActions,
     index: usize,
     entry: &crate::PresetEntry,
     family: vizz_mod::preset::Family,
-) {
+) -> egui::Response {
     let slot = index as u32 + 1;
     let name = &entry.name;
     // A preset addresses a slot exactly as a scene pad does, so it maps
@@ -1554,10 +1568,10 @@ fn preset_tile(
     let waiting = state.midi.learning_value(RECALL, slot as f32);
     // The recalled slot is the answer to "where did the look on screen
     // come from" — the one tile that should not look like the others.
-    let current = state.preset_current == Some(slot as usize);
+    let current = state.current == Some(slot as usize);
 
     let (rect, response) =
-        ui.allocate_exact_size(vec2(TILE_W, TILE_H), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(state.size, egui::Sense::click_and_drag());
     // A tile can be dragged onto a scene pad. The payload is the name
     // and the pad does the assigning, through the same action the menu
     // uses — so SCENES can be filled from the pictures rather than from
@@ -1639,7 +1653,7 @@ fn preset_tile(
         p.rect_filled(
             caption,
             egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 },
-            egui::Color32::from_black_alpha(190),
+            egui::Color32::from_black_alpha(SCRIM),
         );
         p.galley(
             egui::pos2(caption.left() + 6.0, caption.center().y - galley.size().y * 0.5),
@@ -1647,23 +1661,24 @@ fn preset_tile(
             INK,
         );
         // The slot. A badge for the ten that have a key on the keyboard,
-        // a plain dim number for the rest — showing the eleventh the same
+        // a quieter number for the rest — showing the eleventh the same
         // way would promise a shortcut that does not exist, which is the
         // reason the old row showed no number past ten at all.
         let keyed = slot <= 10;
+        let digits = if keyed { 1 } else { slot.to_string().len() };
         let corner = egui::Rect::from_min_size(
             egui::pos2(rect.left() + 5.0, rect.top() + 3.0),
-            vec2(14.0, 12.0),
+            vec2(8.0 + 6.0 * digits as f32, 12.0),
         );
-        if keyed {
-            p.rect_filled(corner, 2.0, egui::Color32::from_black_alpha(190));
-        }
+        // Every number on a ground of its own: every look vizz comes with
+        // has a picture now, and a faint digit over one was no digit.
+        p.rect_filled(corner, 2.0, egui::Color32::from_black_alpha(SCRIM));
         p.text(
             corner.center(),
             egui::Align2::CENTER_CENTER,
             if keyed { (slot % 10).to_string() } else { slot.to_string() },
             egui::FontId::monospace(9.0),
-            if keyed { INK } else { vizz_design::ink::FAINT },
+            if keyed { INK } else { INK_3 },
         );
         if response.hovered() {
             p.rect_filled(rect, 3.0, egui::Color32::from_white_alpha(16));
@@ -1688,7 +1703,10 @@ fn preset_tile(
     let response = if waiting {
         response.on_hover_text("press a button on your controller")
     } else {
-        let mut hover = format!("recall {name}");
+        let mut hover = format!("{} {name}", state.hint);
+        if let Some(about) = &entry.about {
+            hover = format!("{hover}  ·  {about}");
+        }
         if let Some(source) = entry.source.as_deref().filter(|s| *s != "built in") {
             hover = format!("{hover}  ·  on {source}");
         }
@@ -1697,6 +1715,7 @@ fn preset_tile(
         }
         response.on_hover_text(format!("{hover}  ·  drag onto a scene pad"))
     };
+    let tile = response.clone();
     response.context_menu(|ui| {
         // Always offered, MIDI or no MIDI: a picture is the tile's whole
         // point, and a look saved before pictures existed has no other
@@ -1721,7 +1740,7 @@ fn preset_tile(
         // The menu route to a pad, beside the drag: the same action, for
         // a hand that would rather pick a number than aim.
         ui.menu_button("put on a scene pad", |ui| {
-            for (i, held) in state.grid.names.iter().enumerate() {
+            for (i, held) in state.pads.iter().enumerate() {
                 let label = match held {
                     Some(held) => format!("{}   {held}", i + 1),
                     None => format!("{}   —", i + 1),
@@ -1732,6 +1751,23 @@ fn preset_tile(
                 }
             }
         });
+        if !entry.builtin
+            && vizz_design::widgets::armed_button(
+                ui,
+                egui::Id::new("preset-delete-armed"),
+                egui::Id::new(name).value(),
+                vizz_design::widgets::Armed {
+                    idle_label: "delete…",
+                    armed_label: "delete for good?",
+                    idle_hover: "delete this look (asks once)",
+                    armed_hover: "click again to delete it. Undo does not bring it back",
+                    small: false,
+                },
+            )
+        {
+            actions.preset_delete = Some(name.clone());
+            ui.close();
+        }
         if !state.midi.available {
             return;
         }
@@ -1760,6 +1796,19 @@ fn preset_tile(
             }
         }
     });
+    tile
+}
+
+/// What a tile needs to know, wherever the row of them is.
+pub(crate) struct Tiles<'a> {
+    pub midi: &'a MidiView,
+    pub current: Option<usize>,
+    pub thumb_revision: u64,
+    /// The scene pads, for putting a look on one.
+    pub pads: &'a [Option<String>],
+    pub size: egui::Vec2,
+    /// What a click does, as a verb.
+    pub hint: &'static str,
 }
 
 /// The preset recall address. Bindings name a parameter by address rather
@@ -2176,6 +2225,10 @@ fn status_strip(
         // First on the strip, before the output lights: it says which
         // show every pad, look and patch below belongs to, and that has
         // to be readable before any of them are.
+        if crate::desk::view_switch(ui, crate::desk::View::Play).is_some() {
+            actions.exit = true;
+        }
+        ui.add_space(12.0);
         crate::project_bar::chip(ui, state.project, &mut actions.project);
         ui.add_space(12.0);
         for out in state.outputs {
@@ -2197,21 +2250,8 @@ fn status_strip(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(
-                    egui::RichText::new("edit").size(13.0).color(INK_2),
-                ))
-                .on_hover_text("back to the control panel  (P)")
-                .clicked()
-            {
-                actions.exit = true;
-            }
-            ui.add_space(12.0);
-
-            // The way back to the picture. Next to "edit" because they
-            // are the same kind of decision — which of the three things
-            // this window can show am I looking at — and a toggle whose
-            // state you cannot see is a toggle you press twice.
+            // The way back to the picture. Lit while it is on: a toggle
+            // whose state you cannot see is a toggle you press twice.
             let peeking = ui.ctx().data_mut(|d| *d.get_temp_mut_or(peek_id(), false));
             let peek = ui.add(egui::Button::new(
                 egui::RichText::new("view")

@@ -2090,6 +2090,7 @@ impl App {
                 ),
                 // The GUI's own, filled in as it draws.
                 edits: Default::default(),
+                picture: None,
                 presets: preset_entries(&self.library),
                 thumb_revision: self.thumbs.revision,
             preset_current: self.engine.current_preset(),

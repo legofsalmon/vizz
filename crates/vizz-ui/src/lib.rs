@@ -15,6 +15,7 @@ pub mod theme;
 pub mod performance;
 pub mod project_bar;
 pub mod history;
+mod desk;
 mod reasons;
 pub mod stages;
 pub mod thumbs;
@@ -73,12 +74,12 @@ fn shortcuts_overlay(ctx: &egui::Context, open: &mut bool) {
                 ("1 – 9, 0", "fire preset slot 1–10"),
                 ("Space", "flash — white out while held · shift latches"),
                 ("S · B · F · I", "strobe · black · freeze · invert while held · shift latches"),
-                ("Tab", "show or hide the control panel"),
+                ("Tab", "clear everything but the picture, and bring it back"),
                 ("G", "modulation canvas"),
-                ("P", "performance layout"),
-                ("V", "watch the output — the controls stand aside (performance layout)"),
+                ("P", "Build or Play"),
+                ("V", "watch the output — the controls stand aside (Play)"),
                 ("T", "tap the tempo — three taps set it"),
-                ("/", "filter the parameter list"),
+                ("/", "find a control"),
                 ("Ctrl/⌘ Z", "undo your last change · with shift, redo it"),
                 ("?", "this list"),
                 ("F11", "fullscreen"),
@@ -123,8 +124,8 @@ fn shortcuts_overlay(ctx: &egui::Context, open: &mut bool) {
 /// not the first. Returns true when clicked.
 fn welcome_card(ctx: &egui::Context) -> bool {
     let mut clicked = false;
-    egui::Area::new(egui::Id::new("welcome-card"))
-        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+    let area = egui::Area::new(egui::Id::new("welcome-card"));
+    desk::over_picture(area, ctx, egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let r = egui::Frame::NONE
@@ -203,8 +204,8 @@ fn quit_prompt(ctx: &egui::Context) {
 /// parameter. Returns true when clicked, which cancels the learn.
 fn learn_banner(ctx: &egui::Context, label: &str) -> bool {
     let mut clicked = false;
-    egui::Area::new(egui::Id::new("learn-banner"))
-        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+    let area = egui::Area::new(egui::Id::new("learn-banner"));
+    desk::over_picture(area, ctx, egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let r = egui::Frame::NONE
@@ -1032,6 +1033,7 @@ impl Gui {
             self.edits.left_look();
         }
         self.scene_seen = scene;
+        state.picture = self.output_texture.map(|t| (t, self.output_aspect));
         state.edits = self.edits.view(registry, &self.standing(registry));
         let before = history::values(registry);
         self.check_stuck_pointer();
@@ -1061,6 +1063,9 @@ impl Gui {
         {
             self.crash_prompt = None;
             self.crash_answer = Some(answer);
+        }
+        if self.performance || !self.visible {
+            desk::no_picture(&self.ctx);
         }
         drop_hint(&self.ctx);
         self.notices.draw(&self.ctx);
@@ -1265,6 +1270,7 @@ impl Gui {
         // Photographing a look is the same job wherever it is asked for,
         // so it takes the panel's path rather than growing a second one.
         actions.preset_rephoto = perf.preset_rephoto;
+        actions.preset_delete = perf.preset_delete;
         // A rename needs a text field, which a tile cannot hold: the
         // stage hands the name to the panel's field and shows the panel.
         if let Some(name) = perf.preset_rename_start {
@@ -1591,6 +1597,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1651,6 +1658,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1676,7 +1684,7 @@ mod tests {
             text.contains("Basement"),
             "the panel does not say which show is open: {text}"
         );
-        assert!(text.contains("Presets"), "no presets section: {text}");
+        assert!(text.contains("Looks"), "no row of looks: {text}");
         assert!(text.contains("Slow bloom"), "built-in missing: {text}");
         assert!(text.contains("Warehouse 2"), "user preset missing: {text}");
         assert!(text.contains("save"), "no way to store a preset: {text}");
@@ -1720,6 +1728,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1781,6 +1790,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1850,6 +1860,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1955,6 +1966,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2009,6 +2021,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2179,6 +2192,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2237,6 +2251,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2324,6 +2339,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2393,6 +2409,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2462,6 +2479,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: vec!["torso-scan".into(), "logo.png".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2534,6 +2552,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: vec!["torso-scan".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2771,6 +2790,7 @@ mod tests {
             modulated: Vec::new(),
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2820,7 +2840,7 @@ mod tests {
         assert!(text.contains("activate"), "no way to enter a key: {text}");
         assert!(text.contains("start 30-day trial"), "no way to start a trial: {text}");
         let licence_at = text.find("Unlicensed").unwrap();
-        let signal_at = text.find("SIGNAL").expect("the clusters still draw");
+        let signal_at = text.find("what it is made of").expect("the controls still draw");
         assert!(licence_at < signal_at, "the licence is below the fold of a copy that can do nothing else");
     }
 
@@ -2832,6 +2852,9 @@ mod tests {
         let mut view = licence(vizz_licence::Status::Active, "Licensed to Test Buyer", false, false);
         view.snapshot.headline.tone = vizz_licence::Tone::Good;
         let state = PanelState { licence: Some(view), ..Default::default() };
+        let text = run_panel(&ctx, &registry(), &state);
+        assert!(!text.contains("licence"), "in the way of the look: {text}");
+        ctx.data_mut(|d| d.insert_temp(panel::setup_id(), true));
         let text = run_panel(&ctx, &registry(), &state);
         assert!(text.contains("licence"), "no licence section at all: {text}");
         assert!(!text.contains("Licensed to Test Buyer"), "folded section drew its contents");

@@ -281,6 +281,9 @@ pub struct PanelState {
     /// What can be undone, and how far the look has moved. Filled in by
     /// the GUI, which keeps the history.
     pub edits: crate::history::EditsView,
+    /// The picture going out, and its aspect. Filled in by the GUI, which
+    /// holds the texture.
+    pub picture: Option<(egui::TextureId, f32)>,
     /// Name of the cloud in each slot, in slot order. This is how a cloud
     /// is chosen at all — the slot numbers alone are meaningless once
     /// anything has been loaded, so the names are the control.
@@ -341,11 +344,18 @@ pub struct PanelState {
 /// Written out rather than derived because one field has no sensible
 /// zero: a `Band` of all zeroes matches no frequencies and never rises,
 /// so `default_bands()` is what "no particular bands" actually means.
+impl PanelState {
+    pub(crate) fn picture_aspect(&self) -> f32 {
+        self.picture.map_or(16.0 / 9.0, |(_, aspect)| aspect)
+    }
+}
+
 impl Default for PanelState {
     fn default() -> Self {
         Self {
             facts: Vec::new(),
             edits: Default::default(),
+            picture: None,
             update_available: Default::default(),
             update: Default::default(),
             licence: None,
@@ -513,123 +523,164 @@ pub fn draw(
     ranges: &mut vizz_mod::ranges::Ranges,
 ) -> PanelActions {
     let mut actions = PanelActions::default();
-    egui::Window::new("vizz")
-        .default_pos([12.0, 12.0])
-        .default_width(360.0)
-        .resizable(true)
-        .show(ctx, |ui| {
-            update_banner(ui, state, &mut actions);
-            licence_banner(ui, state);
-            // One line of everything you need to glance at mid-set: is it
-            // keeping up, is it going out, is audio arriving, what tempo.
-            // The detail behind each is setup, not performance, so it
-            // folds away — before this the status blocks filled the panel
-            // and left the parameter list three rows tall.
-            status_strip(ui, state, &mut actions);
+    crate::desk::lay_out(
+        ctx,
+        state,
+        &mut actions,
+        |ui, actions| top_bar(ui, state, actions),
+        |ui, actions| {
+            // What was asked for elsewhere needs the list it is in.
+            let showing_setup = ui.data(|d| d.get_temp(setup_id())).unwrap_or(false);
+            let led = state.focus_filter || crate::reasons::to_reveal(ui).is_some();
+            let setup_up = showing_setup && !led;
+            let mut to = setup_up;
+            ui.horizontal(|ui| {
+                for (setup, name, hint) in [
+                    (false, "Controls", "everything the look on screen is made of"),
+                    (true, "Setup", "sound, video, controllers, outputs and recording"),
+                ] {
+                    let word = egui::RichText::new(name).size(vizz_design::text::BODY);
+                    if ui.selectable_label(setup == setup_up, word).on_hover_text(hint).clicked() {
+                        to = setup;
+                    }
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(setup_id(), to));
             ui.separator();
             // A copy waiting on a licence has one thing to do, so it is the
-            // first thing on the panel and it cannot be folded away. Once
-            // licensed it goes back among the machine settings.
+            // first thing here and it cannot be folded away. Once licensed
+            // it goes back among the machine settings.
             if let Some(licence) = state.licence.as_ref().filter(|l| l.locked) {
                 ui.label(egui::RichText::new("Licence").strong());
                 licence_section(ui, licence, &mut actions.licence);
                 ui.separator();
             }
-            // Three clusters, not ten items.
-            //
-            // Ten collapsed sections in a flat list are ten labels to
-            // read every time you want one of them, and the order they
-            // were added in is not an order anyone can predict. They are
-            // really three kinds of thing, and naming the kinds means
-            // you read one word to find the right third of the list.
-            //
-            // The clusters are captions rather than a second layer of
-            // collapsing: another thing to open to reach the thing you
-            // wanted to open is not navigation, it is a corridor.
-            cluster(ui, "SIGNAL");
-            egui::CollapsingHeader::new("outputs")
-                .id_salt("outputs")
-                .default_open(state.expand_sections)
-                .show(ui, |ui| {
-                    outputs_section(ui, state, &mut actions);
-                    ui.separator();
-                    output_setup_section(ui, state, &mut actions);
+            if state.expand_sections {
+                setup_sections(ui, registry, state, modulation, actions);
+                params_section(ui, registry, state, modulation, ranges, actions);
+            } else if setup_up {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    setup_sections(ui, registry, state, modulation, actions);
                 });
-            egui::CollapsingHeader::new("recording")
-                .id_salt("recording")
-                .default_open(state.expand_sections)
-                .show(ui, |ui| recording_section(ui, state, registry, &mut actions));
-            egui::CollapsingHeader::new("video in")
-                .id_salt("video-in")
-                .default_open(state.expand_sections)
-                .show(ui, |ui| video_section(ui, state, &mut actions));
-            egui::CollapsingHeader::new("audio")
-                .id_salt("audio")
-                .default_open(state.expand_sections)
-                .show(ui, |ui| audio_section(ui, state, &mut actions));
-            egui::CollapsingHeader::new("midi")
-                .id_salt("midi")
-                .default_open(state.expand_sections)
-                .show(ui, |ui| midi_section(ui, state, &mut actions));
+            } else {
+                params_section(ui, registry, state, modulation, ranges, actions);
+            }
+        },
+    );
+    actions
+}
 
-            cluster(ui, "CONTENT");
-            egui::CollapsingHeader::new("clouds")
+/// Whether the column shows the machine's settings rather than the look's.
+pub(crate) fn setup_id() -> egui::Id {
+    egui::Id::new("desk-setup")
+}
+
+/// What is on screen, the way back from what was done to it, and whether
+/// the machine is well: one line, the same wherever the controls are.
+fn top_bar(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
+    update_banner(ui, state, actions);
+    licence_banner(ui, state);
+    ui.horizontal_wrapped(|ui| {
+        if crate::desk::view_switch(ui, crate::desk::View::Build).is_some() {
+            actions.open_performance = true;
+        }
+        ui.add_space(6.0);
+        edits_row(ui, &state.edits, actions);
+        ui.add_space(6.0);
+        status_strip(ui, state, actions);
+    });
+}
+
+/// Everything about this machine and what is plugged into it: set once,
+/// before anybody is watching, and out of the way of the look.
+fn setup_sections(
+    ui: &mut egui::Ui,
+    registry: &ParamRegistry,
+    state: &PanelState,
+    modulation: &mut ModEngine,
+    actions: &mut PanelActions,
+) {
+    cluster(ui, "SIGNAL");
+    egui::CollapsingHeader::new("outputs")
+        .id_salt("outputs")
+        .default_open(state.expand_sections)
+        .show(ui, |ui| {
+            outputs_section(ui, state, actions);
+            ui.separator();
+            output_setup_section(ui, state, actions);
+        });
+    egui::CollapsingHeader::new("recording")
+        .id_salt("recording")
+        .default_open(state.expand_sections)
+        .show(ui, |ui| recording_section(ui, state, registry, actions));
+    egui::CollapsingHeader::new("video in")
+        .id_salt("video-in")
+        .default_open(state.expand_sections)
+        .show(ui, |ui| video_section(ui, state, actions));
+    egui::CollapsingHeader::new("audio")
+        .id_salt("audio")
+        .default_open(state.expand_sections)
+        .show(ui, |ui| audio_section(ui, state, actions));
+    egui::CollapsingHeader::new("midi")
+        .id_salt("midi")
+        .default_open(state.expand_sections)
+        .show(ui, |ui| midi_section(ui, state, actions));
+
+    cluster(ui, "ADVANCED");
+    egui::CollapsingHeader::new("modulation")
+        .id_salt("modulation")
+        .default_open(state.expand_sections)
+        .show(ui, |ui| modulation_section(ui, registry, modulation, actions));
+    egui::CollapsingHeader::new("health")
+        .id_salt("health")
+        .default_open(state.expand_sections)
+        .show(ui, |ui| health_section(ui, state));
+    if let Some(licence) = state.licence.as_ref().filter(|l| !l.locked) {
+        egui::CollapsingHeader::new("licence")
+            .id_salt("licence")
+            .default_open(state.expand_sections)
+            .show(ui, |ui| licence_section(ui, licence, &mut actions.licence));
+    }
+    if let Some(help) = state.help.as_ref() {
+        egui::CollapsingHeader::new("help & feedback")
+            .id_salt("help")
+            .default_open(state.expand_sections)
+            .show(ui, |ui| crate::help::section(ui, help, &mut actions.help));
+    }
+}
+
+/// The material a stage is made from, at the top of that stage: what can be
+/// loaded for a shape beside the shape, and palettes beside colour.
+fn stage_material(
+    ui: &mut egui::Ui,
+    title: &str,
+    registry: &ParamRegistry,
+    state: &PanelState,
+    actions: &mut PanelActions,
+) {
+    match title {
+        "Shape" => {
+            egui::CollapsingHeader::new("Clouds")
                 .id_salt("clouds")
                 .default_open(state.expand_sections)
-                .show(ui, |ui| clouds_section(ui, state, registry, &mut actions));
+                .show(ui, |ui| clouds_section(ui, state, registry, actions));
+        }
+        "Colour" => {
             // Their own header, not a stowaway inside "clouds": someone
             // looking for their colours has no reason to open a section
             // named after geometry.
-            egui::CollapsingHeader::new("palettes")
+            egui::CollapsingHeader::new("Palettes")
                 .id_salt("palettes")
                 .default_open(state.expand_sections)
                 .show(ui, |ui| palettes_section(ui, state, registry));
-            egui::CollapsingHeader::new("background")
+            egui::CollapsingHeader::new("Background")
                 .id_salt("background")
                 .default_open(state.expand_sections)
                 .show(ui, |ui| background_section(ui, registry));
 
-            cluster(ui, "ADVANCED");
-            egui::CollapsingHeader::new("modulation")
-                .id_salt("modulation")
-                .default_open(state.expand_sections)
-                .show(ui, |ui| modulation_section(ui, registry, modulation, &mut actions));
-            egui::CollapsingHeader::new("health")
-                .id_salt("health")
-                .default_open(state.expand_sections)
-                .show(ui, |ui| health_section(ui, state));
-            if let Some(licence) = state.licence.as_ref().filter(|l| !l.locked) {
-                egui::CollapsingHeader::new("licence")
-                    .id_salt("licence")
-                    .default_open(state.expand_sections)
-                    .show(ui, |ui| licence_section(ui, licence, &mut actions.licence));
-            }
-            if let Some(help) = state.help.as_ref() {
-                egui::CollapsingHeader::new("help & feedback")
-                    .id_salt("help")
-                    .default_open(state.expand_sections)
-                    .show(ui, |ui| crate::help::section(ui, help, &mut actions.help));
-            }
-            ui.separator();
-            // No scene grid here any more.
-            //
-            // The two screens have distinct jobs: this one is for building
-            // a look, the performance layout is for playing looks in an
-            // order. The grid belongs entirely to the second, and a
-            // four-by-four copy of it here was both a duplicate control
-            // and — because it read as a row of sliders among the visual
-            // parameters — a thing people mistook for part of the look.
-            // The sixteen-across row on the performance layout is the one.
-            presets_section(ui, state, &mut actions);
-            ui.separator();
-            params_section(ui, registry, state, modulation, ranges, &mut actions);
-            ui.separator();
-            // Every key the app answers to, including the one that documents the
-    // rest — a shortcut listed only inside the overlay it opens can never
-    // be discovered. And Esc is honest about being a two-step.
-    ui.small("Tab panel · G canvas · P performance · ? shortcuts · Esc quits, twice");
-        });
-    actions
+        }
+        _ => {}
+    }
 }
 
 /// What the tap button says: the count while a series is open, so the
@@ -643,6 +694,11 @@ pub(crate) fn tap_label(count: usize) -> String {
     }
 }
 
+/// Small words that go to the next line together rather than one by one.
+fn whole(ui: &mut egui::Ui, words: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(words).small()).extend());
+}
+
 /// The always-visible line: health, outputs, audio, tempo.
 ///
 /// Everything here is something you would want to see without opening
@@ -650,7 +706,7 @@ pub(crate) fn tap_label(count: usize) -> String {
 /// tempo lives here rather than in the audio settings for the same reason
 /// — it is a thing you do while playing, not while setting up.
 fn status_strip(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
-    ui.horizontal_wrapped(|ui| {
+    {
         // The open show, first — the same place it sits on the
         // performance strip, so it is one thing in one position rather
         // than two arrangements to learn.
@@ -679,12 +735,12 @@ fn status_strip(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAction
         }
         for out in &state.outputs {
             dot(ui, out.live, if out.live { GOOD } else { WARN }).on_hover_text(&out.name);
-            ui.small(&out.name);
+            whole(ui, &out.name);
         }
         let audio = &state.audio;
         dot(ui, audio.connected, if audio.connected { GOOD } else { WARN })
             .on_hover_text(if audio.connected { "audio input" } else { "no audio input" });
-        ui.small(audio.device.as_deref().unwrap_or("no audio"));
+        whole(ui, audio.device.as_deref().unwrap_or("no audio"));
         // Only when a source was configured — see the field's comment.
         if let Some(v) = &state.video {
             dot(ui, v.connected, if v.connected { GOOD } else { WARN }).on_hover_text(
@@ -694,7 +750,7 @@ fn status_strip(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAction
                     "video source configured but not sending"
                 },
             );
-            ui.small(&v.label);
+            whole(ui, &v.label);
         }
         // Same reason: 99.5 and 128.0 are different widths otherwise.
         ui.small(egui::RichText::new(format!("{:>5.1} bpm", state.bpm)).monospace());
@@ -704,14 +760,10 @@ fn status_strip(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAction
         // The way to the screen you play from, and to the list of keys,
         // as buttons: they were a nine-point footer that scrolls away
         // once a couple of sections are open.
-        ui.add_space(6.0);
-        if ui.small_button("play").on_hover_text("the performance layout  (P)").clicked() {
-            actions.open_performance = true;
-        }
         if ui.small_button("?").on_hover_text("every key and gesture").clicked() {
             actions.open_shortcuts = true;
         }
-    });
+    }
 }
 
 
@@ -2812,182 +2864,8 @@ fn outputs_section(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAct
     }
 }
 
-/// The preset library: where looks are made, kept and thrown away.
-///
-/// This is not the same control as the preset row on the performance
-/// layout, even though both list the same names. That one *fires* a look
-/// with one press during a set. This one is the library behind it —
-/// saving what is on screen, opening a saved look to keep working on it,
-/// and deleting the ones that did not survive the night. Those are design
-/// activities, and this is the design screen; firing lives next to the
-/// grid that sequences them.
-///
-/// So the list stays here even though a version of it exists there: it is
-/// the only place a preset can be created or removed, and creating them is
-/// the entire purpose of this screen.
-fn presets_section(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
-    ui.label(egui::RichText::new("Presets").strong());
-    ui.small("click to open a look and keep editing it");
-    egui::ScrollArea::vertical()
-        .id_salt("presets")
-        .max_height(PRESET_LIST_H)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            // Grouped by what each look was built on.
-            //
-            // A list of looks is searched by material — "the ones I made
-            // on the stream", "the text ones" — and a flat alphabetical
-            // list makes you read every name to find the three that go
-            // together. The group is the slot's own name, which is what
-            // you called the thing when you loaded it, so it is already
-            // the words you would think in.
-            //
-            // Each keeps its own slot number wherever it is drawn: that is
-            // what /preset/recall and a MIDI button address.
-            let mut last_group: Option<&str> = None;
-            for i in crate::by_source(&state.presets) {
-                let p = &state.presets[i];
-                let group = p.source.as_deref().unwrap_or("other");
-                if last_group != Some(group) {
-                    last_group = Some(group);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(group)
-                            .size(10.0)
-                            .color(vizz_design::ink::TERTIARY)
-                            .monospace(),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    // The slot number, because it is what `/preset/recall`
-                    // and therefore a MIDI button addresses. Showing it
-                    // saves counting rows to work out what to bind.
-                    ui.small(format!("{:>2}", i + 1));
-                    let slot = (i + 1) as f32;
-                    // Marked as on the stage row: the recalled slot is the
-                    // answer to "where did the look on screen come from",
-                    // and the two preset lists must not disagree about
-                    // whether the app remembers.
-                    let current = state.preset_current == Some(i + 1);
-                    let bound =
-                        state.midi.map.source_for_value(crate::performance::RECALL, slot);
-                    let waiting =
-                        state.midi.learning_value(crate::performance::RECALL, slot);
-                    let mut b = egui::Button::new(&p.name);
-                    if waiting {
-                        b = b.fill(crate::theme::LEARN);
-                    }
-                    if current {
-                        b = b.stroke(egui::Stroke::new(1.5, crate::theme::CURRENT));
-                    }
-                    let hover = if waiting {
-                        "press a button on your controller".to_string()
-                    } else {
-                        let mut h = match &p.about {
-                            Some(about) => format!("{about} — replaces the current look"),
-                            None => "replaces the current look".to_string(),
-                        };
-                        if let Some(s) = &bound {
-                            h = format!("{h}  ·  {}", s.label());
-                        }
-                        h
-                    };
-                    let button = ui.add(b).on_hover_text(hover);
-                    if button.clicked() {
-                        actions.preset_load = Some(p.name.clone());
-                    }
-                    // The same menu as the stage row: the two lists
-                    // address the same `/preset/recall` slots, so a
-                    // binding must be reachable from either — and so must
-                    // a look's picture, which is the other thing you set
-                    // once and want from wherever you noticed it.
-                    button.context_menu(|ui| {
-                        if ui
-                            .button("update picture")
-                            .on_hover_text("photograph what is on the output now")
-                            .clicked()
-                        {
-                            actions.preset_rephoto = Some(p.name.clone());
-                            ui.close();
-                        }
-                        // A user look can be renamed from where it is
-                        // listed. Before this the only way was save-as
-                        // and delete, which left the pads naming a file
-                        // that was gone.
-                        if !p.builtin
-                            && ui
-                                .button("rename…")
-                                .on_hover_text("give this look a new name — pads that use it follow")
-                                .clicked()
-                        {
-                            begin_rename(ui.ctx(), p.name.clone());
-                            ui.close();
-                        }
-                        if !state.midi.available {
-                            return;
-                        }
-                        match (&bound, waiting) {
-                            (Some(s), _) => {
-                                if ui.button(format!("unmap {}", s.label())).clicked() {
-                                    actions.clear_slot_binding = Some((
-                                        crate::performance::RECALL.to_string(),
-                                        slot,
-                                    ));
-                                    ui.close();
-                                }
-                            }
-                            (None, true) => {
-                                if ui.button("cancel MIDI learn").clicked() {
-                                    actions.set_learn_target = Some(None);
-                                    ui.close();
-                                }
-                            }
-                            (None, false) => {
-                                if ui.button("MIDI learn").clicked() {
-                                    actions.set_learn_target =
-                                        Some(Some(vizz_midi::LearnTarget::value(
-                                            crate::performance::RECALL,
-                                            slot,
-                                            format!("preset {}", i + 1),
-                                        )));
-                                    ui.close();
-                                }
-                            }
-                        }
-                    });
-                    if p.builtin {
-                        return;
-                    }
-                    // Armed delete, matching the grid's store/clear
-                    // idiom. One click on a 14-point "x" permanently
-                    // erasing a file — with no undo anywhere — was the
-                    // cheapest destruction in the app, sitting a few
-                    // pixels from the load button. Keyed by name inside
-                    // one group, so arming one row disarms any other.
-                    let key = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::hash::DefaultHasher::new();
-                        p.name.hash(&mut h);
-                        h.finish()
-                    };
-                    if vizz_design::widgets::armed_button(
-                        ui,
-                        egui::Id::new("preset-delete-armed"),
-                        key,
-                        vizz_design::widgets::Armed {
-                            idle_label: "x",
-                            armed_label: "delete?",
-                            idle_hover: "delete this preset (asks once)",
-                            armed_hover: "click again to delete for good — there is no undo",
-                            small: true,
-                        },
-                    ) {
-                        actions.preset_delete = Some(p.name.clone());
-                    }
-                });
-            }
-        });
-
+/// Save the look on screen, replace it, or give one a new name.
+pub(crate) fn save_look(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
     let id = egui::Id::new("preset-save-name");
     let mut name: String = ui.memory_mut(|m| m.data.get_temp(id).unwrap_or_default());
     // While a rename is in progress this is the rename field: it holds
@@ -3013,13 +2891,13 @@ fn presets_section(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAct
         ui.memory_mut(|m| m.data.insert_temp(offered, state.preset_current));
     }
     let clash = name_clash(&name, &state.presets);
-    ui.horizontal(|ui| {
+    {
         if let Some(from) = &renaming {
             ui.small(format!("rename {from} to"));
         }
         let editing = ui.add(
             egui::TextEdit::singleline(&mut name)
-                .hint_text("name")
+                .hint_text("name this look")
                 .desired_width(140.0),
         );
         // A rename begun from a menu lands in the field ready to type:
@@ -3084,21 +2962,23 @@ fn presets_section(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAct
             ui.data_mut(|d| d.remove_temp::<String>(rename_from_id()));
             name.clear();
         }
-    });
+    }
+    // Said only when it matters: this is a row of its own above the looks.
     match (&renaming, &clash) {
-        (_, Some(Clash::Builtin(n))) => ui.colored_label(
-            WARN_COLOR,
-            format!("{n} is a built-in — saving over it would hide your look, not replace it"),
-        ),
+        (_, Some(Clash::Builtin(n))) => {
+            ui.colored_label(WARN_COLOR, format!("{n} is built in, so choose another name"));
+        }
         (Some(from), Some(Clash::User(n))) if n != from => {
-            ui.colored_label(WARN_COLOR, format!("a look called {n} already exists"))
+            ui.colored_label(WARN_COLOR, format!("a look called {n} already exists"));
         }
-        (Some(_), _) => ui.small("Enter renames; the pads that use it follow"),
+        (Some(_), _) => {
+            ui.small("the pads that use it follow");
+        }
         (None, Some(Clash::User(n))) => {
-            ui.colored_label(WARN_COLOR, format!("this replaces the saved look {n}"))
+            ui.colored_label(WARN_COLOR, format!("this replaces the saved look {n}"));
         }
-        (None, None) => ui.small("names are tidied for the filesystem, so \"a/b\" becomes \"a_b\""),
-    };
+        (None, None) => {}
+    }
     ui.memory_mut(|m| m.data.insert_temp(id, name));
 }
 
@@ -3155,10 +3035,6 @@ fn name_clash<'a>(name: &str, presets: &'a [PresetEntry]) -> Option<Clash<'a>> {
 /// broke".
 const WARN_COLOR: egui::Color32 = crate::theme::WARN;
 
-/// Room for a handful of presets before the list scrolls. Smaller than the
-/// parameter list: presets are chosen, not scanned.
-const PRESET_LIST_H: f32 = 112.0;
-
 #[allow(clippy::too_many_arguments)]
 /// Where the "changed only" toggle lives between frames.
 fn changed_id() -> egui::Id {
@@ -3183,7 +3059,6 @@ fn params_section(
     // whole fits rather than the list merely being bounded — a window
     // that runs past the bottom edge hides its own footer too.
     let screen_h = ui.ctx().input(|i| i.raw.screen_rect).map_or(720.0, |r| r.height());
-    edits_row(ui, &state.edits, actions);
     let total = registry.iter().filter(|(_, d)| !is_transport(d) && d.listed).count();
     // Provisional, only to decide whether to say "scroll for more"; the
     // binding measurement happens below, once the header has been laid
@@ -3201,11 +3076,10 @@ fn params_section(
     }
     crate::reasons::begin(ui, registry);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Parameters").strong());
         let response = ui.add(
             egui::TextEdit::singleline(&mut filter)
-                .hint_text("filter")
-                .desired_width(96.0),
+                .hint_text("find a control  ( / )")
+                .desired_width(150.0),
         );
         // `/` focuses it, the way it does in every other list worth
         // searching. Guarded on the field not already having focus, or
@@ -3234,7 +3108,7 @@ fn params_section(
             ui.ctx().data_mut(|d| d.insert_temp(changed_id(), !changed));
         }
         if scrolls && filter.is_empty() {
-            ui.small(format!("{total} params"))
+            ui.small(format!("{total} controls"))
                 .on_hover_text("the list scrolls — or type here to jump");
         }
     });
@@ -3313,7 +3187,7 @@ fn params_section(
 /// Always in the same place, whether or not there is anything to take
 /// back, so the hand learns where it is before it is needed.
 fn edits_row(ui: &mut egui::Ui, edits: &crate::history::EditsView, actions: &mut PanelActions) {
-    ui.horizontal_wrapped(|ui| {
+    {
         let button = |ui: &mut egui::Ui, text: &str, step: &Option<String>| {
             let hint = step.as_ref().map(|s| format!("{text} {s}")).unwrap_or_default();
             ui.add_enabled(step.is_some(), egui::Button::new(text).small())
@@ -3335,7 +3209,7 @@ fn edits_row(ui: &mut egui::Ui, edits: &crate::history::EditsView, actions: &mut
                 .on_hover_text(format!("back to {name} as it was opened. Undo brings your changes back"))
                 .clicked();
         }
-    });
+    }
 }
 
 /// Rows with no folds round them, each run under a caption saying where it
@@ -3412,6 +3286,7 @@ fn stages_list(
             // A reason said once in the stage is not said again by a fold.
             let mut said = Said::default();
             let mut opened = None;
+            let mut material = false;
             if title == "Drawn as" {
                 opened = drawn_as_row(ui, registry);
             }
@@ -3425,6 +3300,9 @@ fn stages_list(
                     }
                     continue;
                 };
+                if !std::mem::replace(&mut material, true) {
+                    stage_material(ui, title, registry, state, actions);
+                }
                 let tied = links.as_ref().is_some_and(|l| fold.iter().any(|r| l.touches(r.id)));
                 let wanted = reveal.is_some_and(|id| fold.iter().any(|r| r.id == id));
                 let changed = fold.iter().filter(|r| is_changed(registry, r)).count();
@@ -3460,6 +3338,9 @@ fn stages_list(
                             room_buttons(ui, registry);
                         }
                     });
+            }
+            if !material {
+                stage_material(ui, title, registry, state, actions);
             }
         });
     }
