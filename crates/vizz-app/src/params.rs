@@ -983,6 +983,7 @@ impl AppParams {
         let dim = b.add(ParamDef::new("/master/dim", 0.0, 1.0, 1.0).smooth(0.05));
         // Last, so every row registered above gets its line.
         b.fill_help(help_for);
+        b.fill_needs(|addr| crate::needs::needs_for(addr).unwrap_or_default());
         Self {
             registry: Arc::new(b.build()),
             count,

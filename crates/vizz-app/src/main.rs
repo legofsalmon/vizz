@@ -1,6 +1,8 @@
 mod devicelost;
+mod draw;
 mod engine;
 mod headless;
+mod needs;
 mod outputs;
 mod params;
 mod recovery;

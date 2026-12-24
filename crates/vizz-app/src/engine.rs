@@ -940,6 +940,21 @@ impl FrameEngine {
             };
         }
 
+        // A solid is only drawn in the surface pass, so choosing one is
+        // choosing that pass: asking for a Mandelbulb and seeing nothing
+        // until a second switch is thrown would be a trap. Ink too: it is
+        // a way of drawing the surface.
+        let surface =
+            (self.snapshot.get(p.surface).round() >= 0.5 && splat == 0.0) || surface_only;
+        // Only light is drawn in strokes. The web and the haze share the
+        // particles out by the segments of a stroke, so one left on from
+        // before would thin both of them in the other modes.
+        let stroke = if surface || splat > 0.0 {
+            vizz_render::particles::Stroke::Dot
+        } else {
+            vizz_render::particles::Stroke::from_index(self.snapshot.get(p.stroke))
+        };
+
         FrameInputs {
             uniforms: Uniforms {
                 view_proj: cam.view_proj,
@@ -1045,13 +1060,13 @@ impl FrameEngine {
                 },
                 sun_tint: {
                     let c = lamp_colour(self.snapshot.get(p.sun_hue), self.snapshot.get(p.sun_tint));
-                    [c[0], c[1], c[2], 0.0]
+                    // And how far the master is down, for the few things
+                    // in the scene that light themselves.
+                    [c[0], c[1], c[2], 1.0 - dim]
                 },
                 stroke: {
-                    let mut lanes = vizz_render::particles::Stroke::from_index(
-                        self.snapshot.get(p.stroke),
-                    )
-                    .lanes(self.snapshot.get(p.stroke_len), self.snapshot.get(p.speed));
+                    let mut lanes =
+                        stroke.lanes(self.snapshot.get(p.stroke_len), self.snapshot.get(p.speed));
                     lanes[3] =
                         vizz_render::particles::Glyph::from_index(self.snapshot.get(p.glyph)).lane();
                     lanes
@@ -1096,11 +1111,7 @@ impl FrameEngine {
             },
             room,
             room_visible: room_brightness > 0.002,
-            // A solid is only drawn in the surface pass, so choosing one
-            // is choosing that pass: asking for a Mandelbulb and seeing
-            // nothing until a second switch is thrown would be a trap.
-            // Ink too: it is a way of drawing the surface.
-            surface: (self.snapshot.get(p.surface).round() >= 0.5 && splat == 0.0) || surface_only,
+            surface,
             solid,
             ink,
             liquid,

@@ -981,7 +981,7 @@ fn liquid_shade(pos: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f32
     let k = clamp(1.0 - dot(n, v), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * k * k * k * k * k;
     let r = reflect(-v, n);
-    let sky = mix(vec3<f32>(0.02, 0.02, 0.03), vec3<f32>(0.5, 0.56, 0.66), smoothstep(-0.3, 0.9, r.y)) * u.light.x;
+    let sky = mix(vec3<f32>(0.02, 0.02, 0.03), vec3<f32>(0.5, 0.56, 0.66), smoothstep(-0.3, 0.9, r.y)) * u.light.x * master();
     var spec = vec3<f32>(0.0);
     for (var i = 0u; i < 2u; i = i + 1u) {
         let level = u.lamp[i].w;
@@ -1206,7 +1206,7 @@ fn ink(px: vec2<i32>, pos: vec3<f32>, lit: vec3<f32>, light: vec3<f32>, albedo: 
     let centre = length(pos - u.cam_position);
     let edge = ink_edge(px, centre, max(i32(round(weight)), 1));
     if (s.ink == 1u) {
-        return mix(lit, PEN, edge);
+        return mix(lit, PEN * master(), edge);
     }
     // Tone: how much light fell on the surface, not how bright its
     // colour is, so a dark palette is not drawn as a dark form; and as a
@@ -1261,5 +1261,5 @@ fn ink(px: vec2<i32>, pos: vec3<f32>, lit: vec3<f32>, light: vec3<f32>, albedo: 
         }
     }
     cover = max(cover, edge);
-    return mix(paper, PEN, cover);
+    return mix(paper, PEN, cover) * master();
 }

@@ -182,7 +182,7 @@ fn cs_haze_light(@builtin(global_invocation_id) f: vec3<u32>) {
     let to_eye = normalize(u.cam_position - p);
     // A trace of the ambient, so haze in an unlit room is still faintly
     // there; most of what it shows is the lamps and the sun.
-    var light = vec3<f32>(0.04 * u.light.x);
+    var light = vec3<f32>(0.04 * u.light.x * master());
     for (var i = 0u; i < 2u; i = i + 1u) {
         let level = u.lamp[i].w;
         if (level <= 0.001) {

@@ -213,44 +213,15 @@ pub fn run(params: Arc<AppParams>, opts: HeadlessOpts) -> Result<()> {
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        // Vector stack first when active in scene placement — it paints
-        // the whole page and takes over the clear, exactly as the
-        // windowed path does. Print placement draws after post instead.
-        let mut inputs = inputs;
-        if inputs.vector_active {
-            inputs.vector.bg[3] = output.height as f32;
-        }
-        let vector_in_scene = inputs.vector_active && !inputs.vector_print;
-        if vector_in_scene {
-            vector.render(&ctx, &mut encoder, &post.scene_view, &inputs.vector);
-        }
-        // Room next: it clears when nothing painted before it.
-        if inputs.room_visible && !inputs.surface {
-            room.render(&ctx, &mut encoder, &post.scene_view, &inputs.room, output.height,
-                inputs.background,
-                !vector_in_scene);
-        }
-        if inputs.surface {
-            scene.render_surface(&ctx, &mut encoder, &post.scene_view, &inputs.uniforms,
-                inputs.count, !vector_in_scene, inputs.background, inputs.walls(), inputs.solid, inputs.ink, inputs.liquid);
-        } else if inputs.splat {
-            scene.render_splats(&ctx, &mut encoder, &post.scene_view, &inputs.uniforms, inputs.count,
-                !inputs.room_visible && !vector_in_scene, inputs.background);
-        } else {
-            scene.render(&ctx, &mut encoder, &post.scene_view, &inputs.uniforms, inputs.count,
-                !inputs.room_visible && !vector_in_scene, inputs.background);
-        }
-        if let Some(plexus) = inputs.plexus {
-            scene.render_plexus(&ctx, &mut encoder, &post.scene_view, &inputs.uniforms, inputs.count, plexus);
-        }
-        if let Some(haze) = inputs.haze {
-            scene.render_haze(&ctx, &mut encoder, &post.scene_view, &inputs.uniforms, inputs.count, haze,
-                inputs.surface);
-        }
-        post.render(&ctx, &mut encoder, &output.view, &inputs.post);
-        if inputs.vector_active && inputs.vector_print {
-            vector_print.render(&ctx, &mut encoder, &output.view, &inputs.vector);
-        }
+        crate::draw::frame(
+            &ctx,
+            &mut encoder,
+            crate::draw::Passes { room: &room, vector: &vector, vector_print: &vector_print },
+            &mut scene,
+            &mut post,
+            &output,
+            inputs,
+        );
         if let Some(mark) = &watermark {
             mark.draw(&mut encoder, &output.view);
         }
@@ -295,10 +266,16 @@ pub fn run(params: Arc<AppParams>, opts: HeadlessOpts) -> Result<()> {
     Ok(())
 }
 
-/// Synchronous readback of the final frame. Fine here — this runs once,
-/// after the loop. The realtime NDI path will use an async staging ring
-/// instead; never copy this pattern onto the render loop.
-fn dump_png(ctx: &GpuContext, texture: &wgpu::Texture, width: u32, height: u32, path: &Path) -> Result<()> {
+/// Synchronous readback of a finished frame, as tightly packed BGRA. Fine
+/// here — this runs once, after the loop. The realtime NDI path will use
+/// an async staging ring instead; never copy this pattern onto the render
+/// loop.
+pub(crate) fn read_pixels(
+    ctx: &GpuContext,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
     const ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let unpadded = width * 4;
     let padded = unpadded.div_ceil(ALIGN) * ALIGN;
@@ -347,7 +324,11 @@ fn dump_png(ctx: &GpuContext, texture: &wgpu::Texture, width: u32, height: u32, 
     }
     drop(data);
     buffer.unmap();
+    Ok(pixels)
+}
 
+fn dump_png(ctx: &GpuContext, texture: &wgpu::Texture, width: u32, height: u32, path: &Path) -> Result<()> {
+    let mut pixels = read_pixels(ctx, texture, width, height)?;
     // Master texture is BGRA; PNG wants RGBA.
     for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
