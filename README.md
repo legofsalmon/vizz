@@ -1136,6 +1136,7 @@ P          performance layout
 V          watch the output — the controls stand aside (performance layout)
 T          tap the tempo — three taps set it
 /          filter the parameter list
+Ctrl/⌘ Z   undo your last change; with shift, or Ctrl Y, redo it
 ?          the shortcut list, on screen
 F11        fullscreen on the window's monitor
 Esc        leave fullscreen; otherwise quit (twice)
@@ -1151,6 +1152,18 @@ and end the show.
 `?` exists because a shortcut that lives only in a README is a shortcut
 nobody uses. The number keys write `/preset/recall` exactly as OSC or MIDI
 would, so there is one recall path rather than a second that can drift.
+
+**Undo takes back your own changes**, one press for each thing you did: a
+drag, a pressed button, a look opened by mistake. The buttons at the top of
+the list say what they will undo, and `Ctrl/⌘ Z` does the same on any screen.
+It never takes back what a controller, a scene or another machine did, and if
+one of those has moved a control since, that control is left where they put it.
+Tempo and transport, modulation, MIDI bindings and saved files are not part of
+it.
+
+**A look says how far you have moved it**: `Butterfly, 3 changes`. `put it
+back` returns it to how it was opened or last saved, and undo brings your
+changes back.
 
 ## Presets
 

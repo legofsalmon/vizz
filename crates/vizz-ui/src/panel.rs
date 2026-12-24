@@ -78,6 +78,11 @@ pub struct PanelActions {
     pub audio: AudioEdits,
     /// Recall this preset by name.
     pub preset_load: Option<String>,
+    /// Take back the last thing done here, do it again, or put the look
+    /// back as it was opened.
+    pub undo: bool,
+    pub redo: bool,
+    pub put_back: bool,
     /// Capture the current parameters under this name.
     pub preset_save: Option<String>,
     /// Fetch the available update. Explicit, because it spends a
@@ -273,6 +278,9 @@ pub struct PanelState {
     /// a form that knows which way it faces. For saying why a control does
     /// nothing.
     pub facts: Vec<vizz_params::Fact>,
+    /// What can be undone, and how far the look has moved. Filled in by
+    /// the GUI, which keeps the history.
+    pub edits: crate::history::EditsView,
     /// Name of the cloud in each slot, in slot order. This is how a cloud
     /// is chosen at all — the slot numbers alone are meaningless once
     /// anything has been loaded, so the names are the control.
@@ -337,6 +345,7 @@ impl Default for PanelState {
     fn default() -> Self {
         Self {
             facts: Vec::new(),
+            edits: Default::default(),
             update_available: Default::default(),
             update: Default::default(),
             licence: None,
@@ -3175,6 +3184,7 @@ fn params_section(
     // whole fits rather than the list merely being bounded — a window
     // that runs past the bottom edge hides its own footer too.
     let screen_h = ui.ctx().input(|i| i.raw.screen_rect).map_or(720.0, |r| r.height());
+    edits_row(ui, &state.edits, actions);
     let total = registry.iter().filter(|(_, d)| !is_transport(d) && d.listed).count();
     // Provisional, only to decide whether to say "scroll for more"; the
     // binding measurement happens below, once the header has been laid
@@ -3183,7 +3193,7 @@ fn params_section(
 
     // Filter first, because with nine groups the fastest route to a known
     // parameter is typing its name, not opening headers until you find it.
-    let filter_id = egui::Id::new("param-filter");
+    let filter_id = filter_id();
     let mut filter: String = ui.memory_mut(|m| m.data.get_temp(filter_id).unwrap_or_default());
     // Following a tie leads out of whatever was being searched.
     if crate::reasons::to_reveal(ui).is_some() {
@@ -3297,6 +3307,36 @@ fn params_section(
     // three-item shortcut digest, which drifted from the overlay's and
     // then disagreed with it — two sources of truth about the same keys.
     ui.small("? shows every shortcut");
+}
+
+/// Undo and redo, and how far the look has moved since it was opened.
+///
+/// Always in the same place, whether or not there is anything to take
+/// back, so the hand learns where it is before it is needed.
+fn edits_row(ui: &mut egui::Ui, edits: &crate::history::EditsView, actions: &mut PanelActions) {
+    ui.horizontal_wrapped(|ui| {
+        let button = |ui: &mut egui::Ui, text: &str, step: &Option<String>| {
+            let hint = step.as_ref().map(|s| format!("{text} {s}")).unwrap_or_default();
+            ui.add_enabled(step.is_some(), egui::Button::new(text).small())
+                .on_hover_text(hint)
+                .clicked()
+        };
+        actions.undo |= button(ui, "undo", &edits.undo);
+        actions.redo |= button(ui, "redo", &edits.redo);
+        let Some((name, moved)) = &edits.look else { return };
+        let since = match moved {
+            0 => format!("{name}, as saved"),
+            1 => format!("{name}, 1 change"),
+            n => format!("{name}, {n} changes"),
+        };
+        caption(ui, &since);
+        if *moved > 0 {
+            actions.put_back |= ui
+                .small_button("put it back")
+                .on_hover_text(format!("back to {name} as it was opened. Undo brings your changes back"))
+                .clicked();
+        }
+    });
 }
 
 /// Rows with no folds round them, each run under a caption saying where it
@@ -3445,6 +3485,18 @@ fn fold_label(name: &str, changed: usize, moving: usize, tied: bool) -> String {
         label += "  ·  linked";
     }
     label
+}
+
+/// Whether the list is showing the answer to a search.
+pub(crate) fn searching(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        let typed = d.get_temp::<String>(filter_id()).is_some_and(|f| !f.trim().is_empty());
+        typed || d.get_temp::<bool>(changed_id()) == Some(true)
+    })
+}
+
+fn filter_id() -> egui::Id {
+    egui::Id::new("param-filter")
 }
 
 /// Which stage the next frame should bring to the top.

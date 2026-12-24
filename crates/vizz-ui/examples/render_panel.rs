@@ -393,6 +393,7 @@ fn main() {
         audio_auto_bpm: true,
         modulated: Vec::new(),
         facts: Vec::new(),
+        edits: Default::default(),
         output: Default::default(),
         palettes: vec![
             "one hue".into(),

@@ -193,6 +193,14 @@ pub(crate) fn press(ui: &egui::Ui, id: ParamId) {
     });
 }
 
+/// Bring a control into view, unless the list is showing a search, which
+/// is somebody else's question and not to be cleared for this.
+pub(crate) fn show(ctx: &egui::Context, id: ParamId) {
+    if !crate::panel::searching(ctx) {
+        ctx.data_mut(|d| d.insert_temp(reveal_id(), id));
+    }
+}
+
 /// The control the list should open its way to, if one was asked for.
 pub(crate) fn to_reveal(ui: &egui::Ui) -> Option<ParamId> {
     ui.data(|d| d.get_temp(reveal_id()))
@@ -273,6 +281,7 @@ struct Sweep {
     was: f32,
     last: f32,
     began: Instant,
+    stop: bool,
 }
 
 /// Slow enough to see, short enough to wait for.
@@ -310,8 +319,10 @@ fn show_me(ui: &mut egui::Ui, registry: &ParamRegistry, id: ParamId) {
     let running = ui.data(|d| d.get_temp::<Sweep>(sweep_id()));
     if let Some(mut sweep) = running.filter(|s| s.id == id) {
         if ui.small_button("Stop").on_hover_text("put it back now").clicked() {
-            sweep.step(registry, SWEEP_SECS);
-            ui.data_mut(|d| d.remove::<Sweep>(sweep_id()));
+            // Home on the next tick, not here: what the panel does while
+            // it draws is an edit to be undone, and this is not one.
+            sweep.stop = true;
+            ui.data_mut(|d| d.insert_temp(sweep_id(), sweep));
         }
         return;
     }
@@ -325,15 +336,31 @@ fn show_me(ui: &mut egui::Ui, registry: &ParamRegistry, id: ParamId) {
         .clicked()
     {
         let was = registry.target(id);
-        let sweep = Sweep { id, was, last: was, began: Instant::now() };
+        let sweep = Sweep { id, was, last: was, began: Instant::now(), stop: false };
         ui.data_mut(|d| d.insert_temp(sweep_id(), sweep));
     }
+}
+
+/// End a sweep now, with its control back home, so that what comes next
+/// finds everything where the person left it.
+pub(crate) fn stop(ctx: &egui::Context, registry: &ParamRegistry) {
+    if let Some(mut sweep) = ctx.data(|d| d.get_temp::<Sweep>(sweep_id())) {
+        sweep.step(registry, SWEEP_SECS);
+        ctx.data_mut(|d| d.remove::<Sweep>(sweep_id()));
+    }
+}
+
+/// The control a sweep is holding: where it belongs, and where the sweep
+/// last put it.
+pub(crate) fn sweeping(ctx: &egui::Context) -> Option<(ParamId, f32, f32)> {
+    ctx.data(|d| d.get_temp::<Sweep>(sweep_id())).map(|s| (s.id, s.was, s.last))
 }
 
 /// Carry a sweep on, once a frame, wherever the panel is.
 pub(crate) fn tick(ctx: &egui::Context, registry: &ParamRegistry) {
     let Some(mut sweep) = ctx.data(|d| d.get_temp::<Sweep>(sweep_id())) else { return };
-    let going = sweep.step(registry, sweep.began.elapsed().as_secs_f32());
+    let secs = if sweep.stop { SWEEP_SECS } else { sweep.began.elapsed().as_secs_f32() };
+    let going = sweep.step(registry, secs);
     ctx.data_mut(|d| {
         if going {
             d.insert_temp(sweep_id(), sweep);
@@ -412,7 +439,7 @@ mod tests {
     fn show_me_goes_both_ways_and_comes_home() {
         let reg = lamps();
         let id = reg.id("/light/1/hue").unwrap();
-        let mut s = Sweep { id, was: 0.25, last: 0.25, began: Instant::now() };
+        let mut s = Sweep { id, was: 0.25, last: 0.25, began: Instant::now(), stop: false };
         let (mut low, mut high) = (1.0f32, 0.0f32);
         for i in 0..60 {
             assert!(s.step(&reg, i as f32 * 0.05), "stopped early at {i}");
@@ -454,7 +481,7 @@ mod tests {
     fn show_me_gives_way_to_anybody_else() {
         let reg = lamps();
         let id = reg.id("/light/1/hue").unwrap();
-        let mut s = Sweep { id, was: 0.25, last: 0.25, began: Instant::now() };
+        let mut s = Sweep { id, was: 0.25, last: 0.25, began: Instant::now(), stop: false };
         assert!(s.step(&reg, 0.5));
         reg.set(id, 0.6);
         assert!(!s.step(&reg, 0.6));
