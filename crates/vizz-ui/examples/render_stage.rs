@@ -390,7 +390,7 @@ fn registry() -> ParamRegistry {
         b.add(match addr {
             "/fx/mirror" => ParamDef::new(addr, 0.0, 3.0, 0.0).labels(&["off", "mirror", "quad", "kaleido"]),
             "/color/palette" => {
-                ParamDef::new(addr, 0.0, 4.0, 0.0).labels(&["hsv", "warm", "ember", "ice", "neon"])
+                ParamDef::new(addr, 0.0, 4.0, 0.0).labels(&["one hue", "warm", "ember", "ice", "neon"])
             }
             "/particles/size" => ParamDef::new(addr, 0.001, 0.2, 0.015),
             "/punch/strobe_div" => ParamDef::new(addr, 0.25, 4.0, 0.5).transport(),
@@ -411,7 +411,7 @@ fn registry() -> ParamRegistry {
             a if a.starts_with("/l") && a.ends_with("/color") => {
                 ParamDef::new(addr, 0.0, 3.0, 0.0)
             }
-            "/vec/place" => ParamDef::new(addr, 0.0, 1.0, 0.0).labels(&["scene", "print"]),
+            "/vec/place" => ParamDef::new(addr, 0.0, 1.0, 0.0).labels(&["behind", "on top"]),
             "/master/dim" => ParamDef::new(addr, 0.0, 1.0, 1.0),
             _ => def,
         });

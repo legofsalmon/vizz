@@ -3159,17 +3159,11 @@ fn assign_popup(
             // is a complete gesture without the pointer coming back.
             let go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.separator();
-            let needle = filter.trim().to_ascii_lowercase();
-            let matches = |addr: &str| {
-                needle.is_empty() || addr.to_ascii_lowercase().contains(&needle)
-            };
-            let hits: Vec<&str> = registry
-                .iter()
-                .map(|(_, def)| def.addr.as_str())
-                .filter(|a| matches(a))
-                .collect();
+            let needle = filter.trim().to_lowercase();
+            let mut hits = crate::stages::all(registry);
+            hits.retain(|def| crate::stages::matches(def, &needle));
             if go && hits.len() == 1 {
-                chosen = Some(Some(hits[0].to_string()));
+                chosen = Some(Some(hits[0].addr.clone()));
             }
             egui::ScrollArea::vertical()
                 .id_salt(popup_id)
@@ -3177,9 +3171,10 @@ fn assign_popup(
                     if needle.is_empty() && ui.selectable_label(false, "— none —").clicked() {
                         chosen = Some(None);
                     }
-                    for addr in &hits {
-                        if ui.selectable_label(false, *addr).clicked() {
-                            chosen = Some(Some((*addr).to_string()));
+                    for def in &hits {
+                        let name = crate::stages::full_name(&def.addr);
+                        if ui.selectable_label(false, name).on_hover_text(&def.addr).clicked() {
+                            chosen = Some(Some(def.addr.clone()));
                         }
                     }
                     if hits.is_empty() {

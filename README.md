@@ -1081,12 +1081,22 @@ detail, MIDI devices, the band editors, the LFO editors — folds away,
 because it is setup rather than performance. Before that split the status
 blocks filled the panel and left the parameter list three rows tall.
 
-**Parameters are grouped by address prefix** — `particles`, `shape`, `fx`,
-`color`, `cloud`, `camera`, `room`, `preset`, `master` — with the count in
-each header, and a `~` count of how many inside are being modulated, so a
-collapsed group still says whether something in it is moving on its own.
-A flat list of thirty-seven meant scrolling past everything to reach one
-control.
+**The controls run in the order a look is made**, in seven stages: Shape,
+Drawn as, Colour, Light, Camera, Pattern, Finish. Each says in a few words
+what it decides and keeps its main controls on show; the rest fold under one
+heading each, and a fold never holds another. Play comes last, with the
+master and the punches. The row of names at the top goes straight to a stage.
+
+**A fold in use is lit and says so**: `Lamps · 3 set · 1 ~` has three controls
+away from their defaults and one moving on its own. One that a look uses
+starts open, and one it does not costs a single line.
+
+**Controls have plain names, and addresses stay as they were.** `/shape/mode`
+is called Form and `/light/2/tint` is Lamp 2's Gel; hover a name for what it
+does and the address to send. Nothing in the OSC surface moved.
+
+**Drawn as is one choice**: light, solid or paint. Pressing one sets the
+switches underneath it and opens its own controls.
 
 **A modulated parameter is marked**, and hovering the mark shows the
 current offset. A slider that will not stay where you put it is otherwise
@@ -1098,8 +1108,9 @@ rides on top as an offset.
 screen. Same for `/fx/mirror`, `/color/drive` and `/color/palette`. Only
 genuinely discrete controls get names — a swept one has none to give.
 
-**Press `/` to filter.** Typing flattens the groups, because when you have
-typed a name you already know what you want.
+**Press `/` to filter**, by name, by address, by stage, or by a position:
+`haze`, `/light/haze`, `lamp 2` and `lorenz` all find something. Typing flattens
+the stages, because when you have typed a name you already know what you want.
 
 ### Keyboard
 
@@ -2336,7 +2347,7 @@ and the aliases are read on the way in only.
 | `/punch/freeze` | 0 – 1 | 0 | hold the picture; the set keeps moving underneath |
 | `/punch/strobe` | 0 – 1 | 0 | beat-synced strobe while held |
 | `/punch/strobe_div` | 0.25 – 4 | 0.5 | beats per strobe cycle |
-| `/color/palette` | 0 – 15 | 0 | palette row: 0 hsv · 1 warm · 2 ember · 3 ice · 4 neon · 5+ loaded palettes |
+| `/color/palette` | 0 – 15 | 0 | palette row: 0 one hue · 1 warm · 2 ember · 3 ice · 4 neon · 5+ loaded palettes |
 | `/color/spread` | 0 – 1 | 0.12 | how much of the palette the field spans |
 | `/color/drive` | 0 – 3 | 0 | what picks the colour: 0 index · 1 radius · 2 depth · 3 height |
 | `/cloud/a` | 0 – 8 | 0 | which cloud this look shows; set by clicking a name, not listed as a row |

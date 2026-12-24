@@ -287,8 +287,8 @@ fn main() {
                 "sphere", "torus", "knot", "grid", "shell", "Lorenz", "Aizawa", "cloud pair",
             ]),
             "/fx/mirror" => def.labels(&["off", "mirror", "quad", "kaleido"]),
-            "/color/drive" => def.labels(&["index", "radius", "depth", "height"]),
-            "/color/palette" => def.labels(&["hsv", "warm", "ember", "ice", "neon"]),
+            "/color/drive" => def.labels(&["each one", "centre out", "depth", "height"]),
+            "/color/palette" => def.labels(&["one hue", "warm", "ember", "ice", "neon"]),
             a if a.ends_with("/kind") && a.starts_with("/l") => def.labels(&[
                 "off", "rings", "stripes", "checker", "polygon", "star", "rays", "dots",
             ]),
@@ -301,7 +301,7 @@ fn main() {
             a if a.ends_with("/invert") && a.starts_with("/l") => {
                 def.labels(&["fill", "invert"])
             }
-            "/vec/place" => def.labels(&["scene", "print"]),
+            "/vec/place" => def.labels(&["behind", "on top"]),
             "/video/relief" => {
                 def.labels(&["luminance", "hue", "saturation", "chroma"])
             }
@@ -394,7 +394,7 @@ fn main() {
         modulated: Vec::new(),
         output: Default::default(),
         palettes: vec![
-            "hsv".into(),
+            "one hue".into(),
             "warm".into(),
             "ember".into(),
             "ice".into(),
@@ -493,6 +493,14 @@ fn main() {
     // render, which is most of the list and all of the interesting part.
     // Driven with real wheel events over the list rather than by reaching
     // into the scroll area, so what is captured is what a hand would get.
+    // `set=/light/1/level:0.8` moves a control first, to see what the list
+    // says about a look that uses it.
+    for (addr, v) in std::env::args().filter_map(|a| {
+        let (addr, v) = a.strip_prefix("set=")?.split_once(':')?;
+        Some((addr.to_string(), v.parse::<f32>().ok()?))
+    }) {
+        assert!(registry.set_by_addr(&addr, v), "no control at {addr}");
+    }
     let scroll: f32 = std::env::args()
         .find_map(|a| a.strip_prefix("scroll=").and_then(|v| v.parse().ok()))
         .unwrap_or(0.0);
@@ -503,7 +511,7 @@ fn main() {
         // pass would be smoothed into an animation and the last frame
         // would catch it mid-glide.
         if scroll > 0.0 && i == 8 {
-            let over = egui::pos2(w as f32 * 0.5, h as f32 * 0.5);
+            let over = egui::pos2(w as f32 * 0.5, h as f32 * 0.75);
             input.events.push(egui::Event::PointerMoved(over));
             input.events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,

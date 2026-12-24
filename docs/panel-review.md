@@ -193,6 +193,12 @@ argument.
 **Section chips that scroll to a section.** Worth having at 66 rows,
 worth more at 200. Deferred rather than rejected.
 
+*Since built.* The list now runs in seven stages with a row of their names
+above it, and the headings this review argued about are gone: a stage is
+always open, its extras fold once, and a layer is a fold of its own rather
+than a fold inside one. The order and the names are in
+`crates/vizz-ui/src/stages.rs`.
+
 ## Sharp edges
 
 - The instance heading is lit when something in it is off default and dim

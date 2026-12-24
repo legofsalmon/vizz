@@ -14,6 +14,7 @@ pub mod panel;
 pub mod theme;
 pub mod performance;
 pub mod project_bar;
+pub mod stages;
 pub mod thumbs;
 mod renderer;
 
@@ -1577,14 +1578,13 @@ mod tests {
 
         let text = run_panel(&ctx, &reg, &state);
 
-        // Every parameter must have a control. Rows inside a group show
-        // the short name — the prefix is the group header, and repeating
-        // it eats the width the slider needs — so check both halves.
+        // Every parameter must have a control, by the name it goes by,
+        // under the headings that make sense of that name.
         for (_, def) in reg.iter() {
-            let path = def.addr.trim_start_matches('/');
-            let (group, short) = path.split_once('/').unwrap_or(("", path));
-            assert!(text.contains(short), "no control drawn for {path}; got: {text}");
-            assert!(text.contains(group), "no group header for {path}; got: {text}");
+            let e = crate::stages::entry(&def.addr).unwrap_or_else(|| panic!("{} has no place", def.addr));
+            for part in [Some(e.name), Some(e.stage), e.fold, e.one_of].into_iter().flatten() {
+                assert!(text.contains(part), "{}: no {part:?} drawn; got: {text}", def.addr);
+            }
         }
         assert!(text.contains("syphon:vizz"), "output status missing: {text}");
     }
@@ -2501,7 +2501,7 @@ mod tests {
         let palette = b.add(ParamDef::new("/color/palette", 0.0, 15.0, 0.0));
         let reg = b.build();
         let state = PanelState {
-            palettes: ["hsv", "warm", "ember", "ice", "neon"].map(String::from).to_vec(),
+            palettes: ["one hue", "warm", "ember", "ice", "neon"].map(String::from).to_vec(),
             ..base_state()
         };
         let ctx = egui::Context::default();

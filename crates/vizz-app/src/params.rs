@@ -233,7 +233,7 @@ const HELP: &[(&str, &str)] = &[
     ("/punch/freeze", "hold the picture; the set keeps moving underneath"),
     ("/punch/strobe", "beat-synced strobe while held"),
     ("/punch/strobe_div", "beats per strobe cycle"),
-    ("/color/palette", "palette row: 0 hsv · 1 warm · 2 ember · 3 ice · 4 neon · 5+ loaded palettes"),
+    ("/color/palette", "palette row: 0 one hue · 1 warm · 2 ember · 3 ice · 4 neon · 5+ loaded palettes"),
     ("/color/spread", "how much of the palette the field spans"),
     ("/color/drive", "what picks the colour: 0 index · 1 radius · 2 depth · 3 height"),
     ("/cloud/a", "which cloud this look shows; set by clicking a name, not listed as a row"),
@@ -426,7 +426,7 @@ impl AppParams {
         // Stepped and unsmoothed, since there is no picture halfway
         // between occluding and not.
         let surface = b.add(
-            ParamDef::new("/particles/surface", 0.0, 1.0, 0.0).labels(&["glow", "surface"]),
+            ParamDef::new("/particles/surface", 0.0, 1.0, 0.0).labels(&["off", "on"]),
         );
         // What a glowing particle is drawn as. Stepped, since a dot
         // halfway to a line is neither. Dots by default, so every look
@@ -604,13 +604,13 @@ impl AppParams {
                 0.0,
             )
             .smooth(0.4)
-            .labels(&["hsv", "warm", "ember", "ice", "neon"]),
+            .labels(&["one hue", "warm", "ember", "ice", "neon"]),
         );
         let color_spread = b.add(ParamDef::new("/color/spread", 0.0, 1.0, 0.12).smooth(0.3));
         // Stepped: these are four different ideas, not a sweep.
         let color_drive = b.add(
             ParamDef::new("/color/drive", 0.0, 3.0, 0.0)
-                .labels(&["index", "radius", "depth", "height"]),
+                .labels(&["each one", "centre out", "depth", "height"]),
         );
         // The point-cloud pair, and the blend across it.
         //
@@ -723,7 +723,7 @@ impl AppParams {
         // not a picture — and captured by presets, because a look *is*
         // its placement.
         let vec_place = b.add(
-            ParamDef::new("/vec/place", 0.0, 1.0, 0.0).labels(&["scene", "print"]),
+            ParamDef::new("/vec/place", 0.0, 1.0, 0.0).labels(&["behind", "on top"]),
         );
         // The four inks, shared by every layer. A small fixed palette is
         // the discipline this look is built on: per-layer free colour
@@ -1559,12 +1559,11 @@ mod reference_tests {
         }
     }
 
-    /// Every parameter group has a home in the panel's section table.
+    /// Every control has a home in the panel's table of stages.
     ///
-    /// Anything the table does not mention still appears — under a bare
-    /// prefix, in a section called MORE, labelled "not yet placed in a
-    /// section — see SECTIONS in panel.rs". That note is written for
-    /// whoever is editing the panel, and the user reads it too.
+    /// One the table does not mention still appears, under a heading that
+    /// says nobody has placed it. That note is written for whoever is
+    /// editing the panel, and the user reads it too.
     ///
     /// Which is exactly what shipped in 0.23.0: lighting arrived as
     /// `/light/*` and `/sun/*`, nothing placed them, and the controls
@@ -1573,32 +1572,15 @@ mod reference_tests {
     /// feature not existing, and the fallback that was supposed to keep a
     /// new parameter visible is what hid this one.
     #[test]
-    fn every_parameter_group_has_a_home_in_the_panel() {
-        let placed: std::collections::BTreeSet<&str> =
-            vizz_ui::panel::placed_groups().collect();
+    fn every_control_has_a_place_and_a_name_in_the_panel() {
         let p = super::AppParams::build();
-        let mut orphans = std::collections::BTreeSet::new();
-        for (_, d) in p.registry.iter() {
-            // Transport parameters are deliberately kept out of this
-            // list; they have their own controls on the performance
-            // layout. See `panel::is_transport`.
-            //
-            // So are unlisted ones, for the neighbouring reason: they
-            // have a better home than a row. `/cloud/*` is reached by
-            // clicking a cloud's name in CLOUDS, where the names are.
-            if d.transport || !d.listed {
-                continue;
-            }
-            let prefix = d.addr.trim_start_matches('/').split('/').next().unwrap_or("");
-            if !placed.contains(prefix) {
-                orphans.insert(prefix.to_string());
-            }
+        let lost: Vec<_> =
+            vizz_ui::stages::unplaced(&p.registry).iter().map(|r| &r.def.addr).collect();
+        assert!(lost.is_empty(), "give these a name and a place in crates/vizz-ui/src/stages.rs: {lost:?}");
+        // And the table names nothing that is gone.
+        for e in vizz_ui::stages::entries() {
+            assert!(p.registry.id(&e.addr).is_some(), "{} is in stages.rs and nowhere else", e.addr);
         }
-        assert!(
-            orphans.is_empty(),
-            "these groups have no section, so they land in MORE under a developer note: {orphans:?}\n\
-             add them to SECTIONS in crates/vizz-ui/src/panel.rs"
-        );
     }
 
     /// The README's OSC reference used to claim completeness while
