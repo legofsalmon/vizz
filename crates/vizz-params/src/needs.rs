@@ -80,6 +80,14 @@ impl<P> When<P> {
     }
 }
 
+/// The press that meets a need: what it does in words, and the values that
+/// do it. It changes what stands in the way and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fix<P = ParamId> {
+    pub label: &'static str,
+    pub set: Vec<(P, f32)>,
+}
+
 /// One thing a control depends on. A control with several needs them all,
 /// in the order they are listed: the first one unmet is the one to say.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,10 +96,29 @@ pub struct Need<P = ParamId> {
     /// Why the control does nothing while this is unmet, as a person would
     /// say it: "The pen is off".
     pub why: &'static str,
+    /// How to put it right in one press, where values alone can.
+    pub fix: Option<Fix<P>>,
 }
 
 impl<P> Need<P> {
     pub fn new(when: When<P>, why: &'static str) -> Self {
-        Self { when, why }
+        Self { when, why, fix: None }
+    }
+
+    /// The same need, met by setting these.
+    pub fn or(self, label: &'static str, set: Vec<(P, f32)>) -> Self {
+        Self { fix: Some(Fix { label, set }), ..self }
+    }
+
+    /// The same need with every parameter renamed.
+    pub fn map<Q>(self, f: &impl Fn(P) -> Q) -> Need<Q> {
+        Need {
+            when: self.when.map(f),
+            why: self.why,
+            fix: self.fix.map(|x| Fix {
+                label: x.label,
+                set: x.set.into_iter().map(|(p, v)| (f(p), v)).collect(),
+            }),
+        }
     }
 }

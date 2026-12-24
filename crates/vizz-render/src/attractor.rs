@@ -300,6 +300,11 @@ impl Attractors {
         }
     }
 
+    /// Whether what is in this slot knows which way its surface faces.
+    pub fn faces(&self, slot: usize) -> bool {
+        self.has_normals.get(slot).copied().unwrap_or(false)
+    }
+
     /// Replace a slot with points read from a file.
     ///
     /// Clouds have whatever point count the scanner produced; the slot has

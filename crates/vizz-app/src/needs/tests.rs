@@ -300,6 +300,43 @@ fn no_control_waits_on_itself() {
     }
 }
 
+/// A press has to do what it says. From every look, take a control that is
+/// quiet and keep pressing: each press meets the need it was offered for,
+/// and they never go round in circles.
+#[test]
+fn every_press_puts_right_what_it_was_offered_for() {
+    let params = AppParams::build();
+    let reg = &params.registry;
+    let mut without = BTreeSet::new();
+    let mut pressed = BTreeSet::new();
+    for look in looks(&params) {
+        for id in controls(&params) {
+            load(&params, &look);
+            let addr = &reg.defs()[id.index()].addr;
+            for turn in 0.. {
+                let Some(need) = reg.unmet(id, |p| reg.target(p), |f| look.fact(f)) else { break };
+                let Some(fix) = &need.fix else {
+                    without.insert(need.why);
+                    break;
+                };
+                pressed.insert(fix.label);
+                assert!(turn < 6, "{addr} in {}: still quiet, {:?}", look.name, need.why);
+                assert!(fix.set.iter().all(|(p, _)| *p != id), "{addr} is its own fix");
+                for (p, v) in &fix.set {
+                    reg.set(*p, *v);
+                    assert_eq!(reg.target(*p), *v, "{addr}: {:?} is out of range", fix.label);
+                }
+                let met = need.when.holds(&|p: &ParamId| reg.target(*p), &|f| look.fact(f));
+                assert!(met, "{addr} in {}: {:?} did not help", look.name, fix.label);
+            }
+        }
+    }
+    // The two that need something from outside, or a choice of layer.
+    let expected = ["Needs a video input", "No pattern prints in this ink"];
+    assert_eq!(without.into_iter().collect::<Vec<_>>(), expected);
+    assert!(pressed.len() > 25, "only {} presses were tried", pressed.len());
+}
+
 /// The one that matters: a control the table calls quiet changes nothing.
 ///
 /// All of a look's quiet controls are moved at once, which makes this

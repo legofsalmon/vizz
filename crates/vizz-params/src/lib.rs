@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod needs;
-pub use needs::{Fact, Need, When};
+pub use needs::{Fact, Fix, Need, When};
 
 /// Stable index of a parameter within its registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -246,9 +246,7 @@ impl ParamRegistryBuilder {
                 *ids.get(&addr)
                     .unwrap_or_else(|| panic!("{} needs {addr}, which does not exist", def.addr))
             };
-            let needs = needs_for(&def.addr);
-            def.needs =
-                needs.into_iter().map(|n| Need::new(n.when.map(&resolve), n.why)).collect();
+            def.needs = needs_for(&def.addr).into_iter().map(|n| n.map(&resolve)).collect();
         }
     }
 

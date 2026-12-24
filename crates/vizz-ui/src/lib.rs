@@ -14,6 +14,7 @@ pub mod panel;
 pub mod theme;
 pub mod performance;
 pub mod project_bar;
+mod reasons;
 pub mod stages;
 pub mod thumbs;
 mod renderer;
@@ -866,6 +867,13 @@ impl Gui {
         self.history.push(ms);
     }
 
+    /// Once a frame, whether or not anything of ours is on screen: a
+    /// control that "Show me" is moving has to be put back even if the
+    /// panel was hidden halfway.
+    pub fn tick(&self, registry: &ParamRegistry) {
+        reasons::tick(&self.ctx, registry);
+    }
+
     /// Draw the panel into `target` within the current frame's encoder.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
@@ -1438,6 +1446,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1496,6 +1505,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1563,6 +1573,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1622,6 +1633,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1689,6 +1701,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: true,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1792,6 +1805,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1844,6 +1858,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2012,6 +2027,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2068,6 +2084,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2153,6 +2170,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2220,6 +2238,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2287,6 +2306,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: vec!["torso-scan".into(), "logo.png".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2357,6 +2377,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: vec!["torso-scan".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2580,6 +2601,7 @@ mod tests {
             audio_bands: vizz_audio::default_bands(),
             audio_auto_bpm: false,
             modulated: Vec::new(),
+            facts: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,

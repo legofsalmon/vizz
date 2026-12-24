@@ -392,6 +392,7 @@ fn main() {
         audio_bands: vizz_audio::default_bands(),
         audio_auto_bpm: true,
         modulated: Vec::new(),
+        facts: Vec::new(),
         output: Default::default(),
         palettes: vec![
             "one hue".into(),

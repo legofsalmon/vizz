@@ -6,6 +6,7 @@
 //! OSC surface. The panel writes targets exactly like the OSC listener
 //! does — it gets no privileged access to the renderer.
 
+use crate::reasons::Said;
 use crate::stages::Row;
 use vizz_health::HealthSnapshot;
 use vizz_midi::{MidiMap, Source};
@@ -268,6 +269,10 @@ pub struct PanelState {
     /// Empty when nothing is reporting, in which case controls fall back
     /// to drawing only what the user set.
     pub modulated: Vec<f32>,
+    /// What is true this frame that no parameter says: a picture arriving,
+    /// a form that knows which way it faces. For saying why a control does
+    /// nothing.
+    pub facts: Vec<vizz_params::Fact>,
     /// Name of the cloud in each slot, in slot order. This is how a cloud
     /// is chosen at all — the slot numbers alone are meaningless once
     /// anything has been loaded, so the names are the control.
@@ -331,6 +336,7 @@ pub struct PanelState {
 impl Default for PanelState {
     fn default() -> Self {
         Self {
+            facts: Vec::new(),
             update_available: Default::default(),
             update: Default::default(),
             licence: None,
@@ -3179,6 +3185,12 @@ fn params_section(
     // parameter is typing its name, not opening headers until you find it.
     let filter_id = egui::Id::new("param-filter");
     let mut filter: String = ui.memory_mut(|m| m.data.get_temp(filter_id).unwrap_or_default());
+    // Following a tie leads out of whatever was being searched.
+    if crate::reasons::to_reveal(ui).is_some() {
+        filter.clear();
+        ui.data_mut(|d| d.insert_temp(changed_id(), false));
+    }
+    crate::reasons::begin(ui, registry);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Parameters").strong());
         let response = ui.add(
@@ -3299,14 +3311,16 @@ fn flat_rows(
     actions: &mut PanelActions,
 ) -> bool {
     let mut under = None;
+    let mut said = Said::default();
     for row in &rows {
         let place = row.entry.map_or_else(|| "By address".to_string(), |e| e.place());
         if under.as_ref() != Some(&place) {
             ui.add_space(vizz_design::space::GAP);
             caption(ui, &place);
             under = Some(place);
+            said = Said::default();
         }
-        param_row(ui, registry, row, state, modulation, ranges, actions);
+        param_row(ui, registry, row, state, modulation, ranges, actions, &mut said);
     }
     !rows.is_empty()
 }
@@ -3330,6 +3344,8 @@ fn stages_list(
     actions: &mut PanelActions,
 ) {
     let jump = ui.data_mut(|d| d.remove_temp::<&'static str>(jump_id()));
+    let reveal = crate::reasons::to_reveal(ui);
+    let links = crate::reasons::links(ui);
     let rows = crate::stages::rows(registry);
     for stage in rows.chunk_by(|a, b| a.entry.map(|e| e.stage) == b.entry.map(|e| e.stage)) {
         let (title, job) = stage[0]
@@ -3354,6 +3370,8 @@ fn stages_list(
         // depends on where it is and not on how many widgets came before
         // it: a header whose id moves loses whether it was open.
         ui.push_id(title, |ui| {
+            // A reason said once in the stage is not said again by a fold.
+            let mut said = Said::default();
             let mut opened = None;
             if title == "Drawn as" {
                 opened = drawn_as_row(ui, registry);
@@ -3361,19 +3379,21 @@ fn stages_list(
             for fold in stage.chunk_by(|a, b| a.entry.map(|e| e.fold) == b.entry.map(|e| e.fold)) {
                 let Some(name) = fold[0].entry.and_then(|e| e.fold) else {
                     for row in fold {
-                        param_row(ui, registry, row, state, modulation, ranges, actions);
+                        param_row(ui, registry, row, state, modulation, ranges, actions, &mut said);
                     }
                     if title == "Camera" {
                         camera_buttons(ui, registry);
                     }
                     continue;
                 };
+                let tied = links.as_ref().is_some_and(|l| fold.iter().any(|r| l.touches(r.id)));
+                let wanted = reveal.is_some_and(|id| fold.iter().any(|r| r.id == id));
                 let changed = fold.iter().filter(|r| is_changed(registry, r)).count();
                 let moving = fold.iter().filter(|r| modulation.drives(&r.def.addr)).count();
                 // Lit when something in it is set, and said in words too,
                 // so a closed fold still tells you it is part of the look.
-                let label = egui::RichText::new(fold_label(name, changed, moving)).color(
-                    if changed + moving > 0 {
+                let label = egui::RichText::new(fold_label(name, changed, moving, tied)).color(
+                    if changed + moving > 0 || tied {
                         vizz_design::ink::PRIMARY
                     } else {
                         vizz_design::ink::SECONDARY
@@ -3382,9 +3402,10 @@ fn stages_list(
                 egui::CollapsingHeader::new(label)
                     .id_salt(name)
                     .default_open(changed > 0 || state.expand_sections)
-                    .open((opened == Some(name)).then_some(true))
+                    .open((opened == Some(name) || wanted).then_some(true))
                     .show(ui, |ui| {
                         let mut under = None;
+                        let mut said = said.clone();
                         for row in fold {
                             let one_of = row.entry.and_then(|e| e.one_of);
                             if let Some(which) = one_of.filter(|_| one_of != under) {
@@ -3392,7 +3413,9 @@ fn stages_list(
                                 caption(ui, which);
                             }
                             under = one_of;
-                            param_row(ui, registry, row, state, modulation, ranges, actions);
+                            param_row(
+                                ui, registry, row, state, modulation, ranges, actions, &mut said,
+                            );
                         }
                         if name == crate::stages::ROOM {
                             room_buttons(ui, registry);
@@ -3408,14 +3431,18 @@ fn is_changed(registry: &ParamRegistry, row: &Row) -> bool {
 }
 
 /// A fold's heading: its name, how much of it is set, and how much of it
-/// is moving by itself.
-fn fold_label(name: &str, changed: usize, moving: usize) -> String {
+/// is moving by itself. `tied` when the pressed control is tied to
+/// something inside.
+fn fold_label(name: &str, changed: usize, moving: usize, tied: bool) -> String {
     let mut label = name.to_string();
     if changed > 0 {
         label += &format!("  ·  {changed} set");
     }
     if moving > 0 {
         label += &format!("  ·  {moving} ~");
+    }
+    if tied {
+        label += "  ·  linked";
     }
     label
 }
@@ -3425,6 +3452,11 @@ fn jump_id() -> egui::Id {
     egui::Id::new("stage-jump")
 }
 
+/// Bring a stage to the top of the list, next frame.
+pub(crate) fn jump_to(ui: &egui::Ui, title: &'static str) {
+    ui.data_mut(|d| d.insert_temp(jump_id(), title));
+}
+
 /// The stages by name, to go straight to one: the list is longer than any
 /// screen, and scrolling to look for a thing is how you lose your place.
 fn jump_row(ui: &mut egui::Ui) {
@@ -3432,7 +3464,7 @@ fn jump_row(ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = vizz_design::space::GAP;
         for title in crate::stages::titles() {
             if ui.small_button(title).on_hover_text("go to this part of the list").clicked() {
-                ui.data_mut(|d| d.insert_temp(jump_id(), title));
+                jump_to(ui, title);
             }
         }
     });
@@ -3599,10 +3631,16 @@ fn param_row(
     modulation: &mut ModEngine,
     ranges: &mut vizz_mod::ranges::Ranges,
     actions: &mut PanelActions,
+    said: &mut Said,
 ) {
     let Row { id, def, entry } = *row;
     let mut value = registry.target(id);
-    ui.horizontal(|ui| {
+    let need = crate::reasons::quiet(registry, state, modulation, id);
+    crate::reasons::say_why(ui, registry, need, MARK_COL_W + ui.spacing().item_spacing.x, said);
+    let links = crate::reasons::links(ui);
+    let pressed = links.as_ref().is_some_and(|l| l.is(id));
+    let linked = links.as_ref().is_some_and(|l| l.touches(id));
+    let line = ui.horizontal(|ui| {
         // One with no name yet goes by its address, all of it: there is no
         // heading over it to say what the rest of it was.
         let short = entry.map_or(def.addr.trim_start_matches('/'), |e| e.name);
@@ -3702,14 +3740,46 @@ fn param_row(
         // only one of the three that actually yields a column.
         let (name_rect, name_resp) = ui.allocate_exact_size(
             egui::vec2(NAME_COL_W, ui.spacing().interact_size.y),
-            egui::Sense::hover(),
+            egui::Sense::click(),
         );
+        name_resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, pressed, short)
+        });
+        // The pressed name takes the selection's wash; what it is tied to
+        // takes an edge, so the two differ by more than colour.
+        let around = name_rect.expand2(egui::vec2(4.0, 0.0));
+        if pressed {
+            ui.painter().rect_filled(
+                around,
+                vizz_design::radius::CHIP,
+                ui.visuals().selection.bg_fill,
+            );
+        }
+        if linked || name_resp.hovered() || name_resp.has_focus() {
+            let edge = if name_resp.has_focus() {
+                vizz_design::surface::FOCUS
+            } else if linked {
+                vizz_design::state::CURRENT
+            } else {
+                vizz_design::surface::HOVER_EDGE
+            };
+            ui.painter().rect_stroke(
+                around,
+                vizz_design::radius::CHIP,
+                egui::Stroke::new(1.0, edge),
+                egui::StrokeKind::Inside,
+            );
+        }
         ui.painter().text(
             name_rect.left_center(),
             egui::Align2::LEFT_CENTER,
             short,
             egui::FontId::proportional(12.5),
-            ui.visuals().text_color(),
+            if need.is_some() {
+                vizz_design::ink::SECONDARY
+            } else {
+                ui.visuals().text_color()
+            },
         );
         // What it does in plain words, then the address and the manual's
         // line for whoever is wiring a controller to it.
@@ -3718,9 +3788,12 @@ fn param_row(
         } else {
             format!("{}  —  {}", def.addr, def.help)
         };
-        name_resp.on_hover_text(entry.map_or(wire.clone(), |e| format!("{}\n\n{wire}", e.hint)));
+        let hint = entry.map_or(wire.clone(), |e| format!("{}\n\n{wire}", e.hint));
+        if name_resp.on_hover_text(hint).clicked() {
+            crate::reasons::press(ui, id);
+        }
         let mut slider =
-            vizz_design::controls::Slider::new(&mut value, lo..=hi).clamping(egui::SliderClamping::Always);
+            vizz_design::controls::Slider::new(&mut value, lo..=hi).inactive(need.is_some());
         if def.labels.is_some() {
             let labels = def.labels;
             slider = slider.custom_formatter(move |v, _| {
@@ -3877,6 +3950,13 @@ fn param_row(
             }
         }
     });
+    if crate::reasons::to_reveal(ui) == Some(id) {
+        line.response.scroll_to_me(Some(egui::Align::Center));
+        crate::reasons::revealed(ui);
+    }
+    if pressed {
+        crate::reasons::detail(ui, registry, row, need.is_some());
+    }
     if open_modulator(ui).as_deref() == Some(def.addr.as_str()) {
         modulator_editor(ui, modulation, def);
     }
@@ -4436,8 +4516,8 @@ mod layout_tests {
         assert_eq!(default_row_count(&reg), (5, 1), "only the form should be on show");
         reg.set_by_addr("/l2/kind", 1.0);
         assert_eq!(default_row_count(&reg), (5, 3), "layer 2 should have opened, and only it");
-        assert_eq!(fold_label("Layer 2", 1, 0), "Layer 2  ·  1 set");
-        assert_eq!(fold_label("Layer 2", 0, 0), "Layer 2");
+        assert_eq!(fold_label("Layer 2", 1, 0, false), "Layer 2  ·  1 set");
+        assert_eq!(fold_label("Layer 2", 0, 0, false), "Layer 2");
     }
 
     /// Names are painted into a fixed column in front of the slider, so

@@ -4,7 +4,8 @@
 //! them change nothing: the pen's weight while the pen is off, a lamp's
 //! colour while the lamp is dark, all of the particles while a pattern is
 //! printed over them. The renderer has always known which; this table says
-//! it as data, beside the help lines, so the panel can say it too.
+//! it as data, beside the help lines, so the panel can say it too, with the
+//! press that puts it right.
 //!
 //! The rule is one way. A control with an unmet need changes *nothing*, and
 //! the tests below move every one of them against the real renderer to
@@ -86,32 +87,38 @@ fn seen() -> Vec<Need<String>> {
 }
 fn master_up() -> Need<String> {
     need(When::Above("/master/dim".into(), 0.0), "The master is down")
+        .press("Bring the master up", &[("/master/dim", 1.0)])
 }
 fn uncovered() -> Need<String> {
-    need(not(printed_over()), "A pattern printed on top covers this")
+    need(not(printed_over()), "A pattern printed on top covers this").put_behind()
 }
-/// `scene` where a print does not hide it, or a pattern that walks.
-fn moving(scene: W) -> W {
-    let mut any: Vec<W> = (1..=crate::params::VECTOR_LAYERS)
+/// A pattern that walks: it repeats, and it drifts.
+fn walking() -> Vec<W> {
+    (1..=crate::params::VECTOR_LAYERS)
         .map(|i| When::All(vec![layer_on(i), repeats(i), When::Away(format!("/l{i}/drift"), 0.0)]))
-        .collect();
-    any.push(When::All(vec![scene, not(printed_over())]));
-    When::Any(any)
+        .collect()
+}
+/// A print covers the scene, but a walking one moves by the same clock.
+fn uncovered_or_walking() -> Need<String> {
+    let mut any = walking();
+    any.push(not(printed_over()));
+    need(When::Any(any), "A pattern printed on top covers this").put_behind()
 }
 fn needs_points() -> Need<String> {
-    need(points(), "This look has no particles")
+    need(points(), "This look has no particles").add_particles()
 }
 fn needs_form() -> Need<String> {
-    need(form(), "This look has no particles")
+    need(form(), "This look has no particles").add_particles()
 }
 fn needs_glow() -> Need<String> {
     need(
         When::All(vec![not(as_solid()), not(as_paint())]),
         "Only for particles drawn as light",
     )
+    .draw_as_light()
 }
 fn needs_solid_pass() -> Need<String> {
-    need(as_solid(), "Only for particles drawn as solid")
+    need(as_solid(), "Only for particles drawn as solid").draw_as_solid()
 }
 /// Somewhere for a light to land: a form that takes light, the walls the
 /// surface pass draws, or haze to cut a beam through.
@@ -120,11 +127,13 @@ fn needs_lit() -> [Need<String>; 2] {
         need(
             When::Any(vec![form(), haze(), When::All(vec![room(), as_solid()])]),
             "There is nothing here for light to fall on",
-        ),
+        )
+        .add_particles(),
         need(
             When::Any(vec![not(as_paint()), haze()]),
             "Paint keeps its own colour and ignores light",
-        ),
+        )
+        .draw_as_light(),
     ]
 }
 /// A light with a direction needs to know which way things face.
@@ -133,6 +142,48 @@ fn needs_facing() -> Need<String> {
         When::Any(vec![as_solid(), haze(), When::Outside(Fact::FacingForm)]),
         "The sun needs something solid to land on",
     )
+    .draw_as_solid()
+}
+
+// --- The presses -------------------------------------------------------
+
+/// Enough particles to see any form by: what a fresh look opens with.
+const SOME_POINTS: f32 = 60_000.0;
+
+fn set(values: &[(&str, f32)]) -> Vec<(String, f32)> {
+    values.iter().map(|(a, v)| ((*a).to_string(), *v)).collect()
+}
+/// Out of the surface pass, whatever put it there.
+const NOT_FORCED: [(&str, f32); 3] =
+    [("/particles/solid", 0.0), ("/particles/ink", 0.0), ("/particles/liquid", 0.0)];
+
+trait Presses: Sized {
+    fn press(self, label: &'static str, values: &[(&str, f32)]) -> Self;
+    fn add_particles(self) -> Self {
+        self.press("Add particles", &[("/particles/count", SOME_POINTS)])
+    }
+    fn put_behind(self) -> Self {
+        self.press("Put the pattern behind", &[("/vec/place", 0.0)])
+    }
+    fn add_haze(self) -> Self {
+        self.press("Add haze", &[("/light/haze", 0.5)])
+    }
+    fn show_room(self) -> Self {
+        self.press("Show the room", &[("/room/brightness", 0.7)])
+    }
+    fn draw_as_light(self) -> Self {
+        let [a, b, c] = NOT_FORCED;
+        let off = [("/particles/surface", 0.0), ("/particles/splat", 0.0)];
+        self.press("Draw as light", &[off[0], off[1], a, b, c])
+    }
+    fn draw_as_solid(self) -> Self {
+        self.press("Draw as solid", &[("/particles/surface", 1.0), ("/particles/splat", 0.0)])
+    }
+}
+impl Presses for Need<String> {
+    fn press(self, label: &'static str, values: &[(&str, f32)]) -> Self {
+        self.or(label, set(values))
+    }
 }
 
 /// `seen()` and then these, in the order they should be said.
@@ -154,24 +205,34 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
         ["particles", "count"] => when_seen([]),
         // A print walks as fast as everything else does.
         ["particles", "speed"] => {
-            Some(vec![master_up(), need(moving(form()), "Nothing here is moving")])
+            let mut any = walking();
+            any.push(form());
+            Some(vec![
+                master_up(),
+                uncovered_or_walking(),
+                need(When::Any(any), "Nothing here is moving").add_particles(),
+            ])
         }
         ["particles", "spread"] | ["shape", "twist"] => when_seen([needs_form()]),
         ["shape", "mode" | "morph" | "wind"] => when_seen([needs_points()]),
         ["shape", "wind_rate"] => {
-            when_seen([needs_points(), need(When::Above("/shape/wind".into(), 0.0), "There is no wind")])
+            when_seen([needs_points(), need(When::Above("/shape/wind".into(), 0.0), "There is no wind")
+                .press("Add wind", &[("/shape/wind", 0.4)])])
         }
         ["gravity", "amount"] => {
             let pulls = (0..crate::params::GRAVITY_WELLS)
                 .map(|i| When::Away(format!("/gravity/{i}/strength"), OFF))
                 .collect();
-            when_seen([needs_points(), need(When::Any(pulls), "None of the wells pulls yet")])
+            when_seen([needs_points(), need(When::Any(pulls), "None of the wells pulls yet")
+                .press("Give well 1 pull", &[("/gravity/0/strength", 0.8)])])
         }
         ["gravity", n, what @ ("strength" | "x" | "y" | "z" | "radius")] => {
-            let mut needs = vec![needs_points(), need(on("/gravity/amount"), "Gravity is off")];
+            let mut needs = vec![needs_points(), need(on("/gravity/amount"), "Gravity is off")
+                .press("Turn gravity on", &[("/gravity/amount", 1.0)])];
             if what != "strength" {
                 let pull = When::Away(format!("/gravity/{n}/strength"), OFF);
-                needs.push(need(pull, "This well has no pull"));
+                needs.push(need(pull, "This well has no pull")
+                    .press("Give it pull", &[(&format!("/gravity/{n}/strength"), 0.8)]));
             }
             when_seen(needs)
         }
@@ -192,7 +253,14 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
             when_seen([
                 needs_points(),
                 need(When::Outside(Fact::LivePicture), "Needs a video input"),
-                need(showing, "The form is not showing the video"),
+                need(showing, "The form is not showing the video").press(
+                    "Show the video",
+                    &[
+                        ("/shape/mode", crate::params::SHAPE_CLOUD_PAIR),
+                        ("/cloud/a", vizz_render::attractor::VIDEO_SLOT as f32),
+                        ("/cloud/morph", 0.0),
+                    ],
+                ),
             ])
         }
 
@@ -200,8 +268,10 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
         ["particles", "size"] => when_seen([needs_points()]),
         ["particles", "brightness"] => when_seen([needs_form()]),
         ["particles", "surface"] => when_seen([
-            need(not(surface_forced()), "Already drawn as solid, for the pen, the melt or the fractal"),
-            need(not(on("/particles/splat")), "The particles are drawn as paint"),
+            need(not(surface_forced()), "Already drawn as solid, for the pen, the melt or the fractal")
+                .press("Turn those off", &NOT_FORCED),
+            need(not(on("/particles/splat")), "The particles are drawn as paint")
+                .press("Stop painting", &[("/particles/splat", 0.0)]),
         ]),
         // Paint takes the place of the switch to solid even with nothing to
         // paint, and that switch also turns a room's walls to plaster.
@@ -209,24 +279,30 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
             need(
                 When::Any(vec![points(), picked("/particles/surface")]),
                 "This look has no particles",
-            ),
-            need(not(surface_forced()), "Drawn as solid, for the pen, the melt or the fractal"),
+            )
+            .add_particles(),
+            need(not(surface_forced()), "Drawn as solid, for the pen, the melt or the fractal")
+                .press("Turn those off", &NOT_FORCED),
         ]),
         ["particles", "stroke"] => when_seen([needs_points(), needs_glow()]),
         ["particles", "stroke_len"] => when_seen([
             needs_points(),
             needs_glow(),
-            need(picked("/particles/stroke"), "Dots have no length"),
+            need(picked("/particles/stroke"), "Dots have no length")
+                .press("Draw lines", &[("/particles/stroke", 1.0)]),
         ]),
         ["particles", "glyph"] => when_seen([needs_points(), needs_solid_pass()]),
         ["particles", "solid" | "ink" | "liquid"] => when_seen([]),
-        ["particles", "solid_detail"] => when_seen([need(solid(), "No fractal is chosen")]),
+        ["particles", "solid_detail"] => when_seen([need(solid(), "No fractal is chosen")
+                .press("Add the Mandelbulb", &[("/particles/solid", 1.0)])]),
         ["particles", "ink_weight"] => {
-            when_seen([need(picked("/particles/ink"), "The pen is off")])
+            when_seen([need(picked("/particles/ink"), "The pen is off")
+                .press("Draw outlines", &[("/particles/ink", 1.0)])])
         }
         ["particles", "plexus"] => when_seen([needs_points()]),
         ["particles", "plexus_reach"] => {
-            when_seen([needs_points(), need(on("/particles/plexus"), "The web is off")])
+            when_seen([needs_points(), need(on("/particles/plexus"), "The web is off")
+                .press("Turn the web on", &[("/particles/plexus", 0.8)])])
         }
 
         // Colour
@@ -239,34 +315,46 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
             need(
                 not(When::AtLeast("/color/palette".into(), 1.0)),
                 "Only tints the one-hue palette",
-            ),
+            )
+            .press("Use one hue", &[("/color/palette", 0.0)]),
         ]),
 
         // Light
         ["light", "ambient"] => when_seen(needs_lit()),
         ["light", "torch"] => {
-            when_seen(needs_lit().into_iter().chain([need(on("/light/1/level"), "Lamp 1 is off")]))
+            when_seen(needs_lit().into_iter().chain([need(on("/light/1/level"), "Lamp 1 is off")
+                .press("Turn lamp 1 on", &[("/light/1/level", 1.0)])]))
         }
         ["light", "shape"] => when_seen(needs_lit().into_iter().chain([
             need(
                 When::Any(vec![on("/light/1/level"), on("/light/2/level")]),
                 "Both lamps are off",
-            ),
+            )
+            .press("Turn lamp 1 on", &[("/light/1/level", 1.0)]),
             need(
                 When::Any(vec![as_solid(), When::Outside(Fact::FacingForm)]),
                 "A lamp needs something solid to model",
-            ),
+            )
+            .draw_as_solid(),
         ])),
         ["light", "haze"] => when_seen([]),
-        ["light", "smoke"] => when_seen([needs_points(), need(haze(), "There is no haze")]),
-        ["light", "scatter"] => when_seen([need(haze(), "There is no haze")]),
+        ["light", "smoke"] => when_seen([needs_points(), need(haze(), "There is no haze").add_haze()]),
+        ["light", "scatter"] => when_seen([need(haze(), "There is no haze").add_haze()]),
         ["light", n, what @ ("level" | "x" | "y" | "z" | "radius" | "hue" | "tint")] => {
             let mut needs = Vec::from(needs_lit());
             if what != "level" {
-                needs.push(need(on(format!("/light/{n}/level")), "This lamp is off"));
+                let level = format!("/light/{n}/level");
+                needs.push(
+                    need(on(level.as_str()), "This lamp is off")
+                        .press("Turn it on", &[(&level, 1.0)]),
+                );
             }
             if what == "hue" {
-                needs.push(need(When::Above(format!("/light/{n}/tint"), 0.0), "This lamp is white"));
+                let tint = format!("/light/{n}/tint");
+                needs.push(
+                    need(When::Above(tint.clone(), 0.0), "This lamp is white")
+                        .press("Colour it", &[(&tint, 0.8)]),
+                );
             }
             when_seen(needs)
         }
@@ -274,10 +362,10 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
             let mut needs = Vec::from(needs_lit());
             needs.push(needs_facing());
             if what != "level" {
-                needs.push(need(on("/sun/level"), "The sun is down"));
+                needs.push(need(on("/sun/level"), "The sun is down").press("Raise the sun", &[("/sun/level", 1.0)]));
             }
             if what == "hue" {
-                needs.push(need(When::Above("/sun/tint".into(), 0.0), "The sun is white"));
+                needs.push(need(When::Above("/sun/tint".into(), 0.0), "The sun is white").press("Colour it", &[("/sun/tint", 0.8)]));
             }
             when_seen(needs)
         }
@@ -290,17 +378,20 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
             [
                 needs_points(),
                 needs_glow(),
-                need(When::Above("/camera/defocus".into(), 0.0), "Nothing is out of focus"),
+                need(When::Above("/camera/defocus".into(), 0.0), "Nothing is out of focus")
+                .press("Add blur", &[("/camera/defocus", 0.4)]),
             ]
-            .map(|n| need(When::Any(vec![n.when, haze()]), n.why)),
+            .map(|n| Need { when: When::Any(vec![n.when, haze()]), ..n }),
         ),
         ["camera", what] => {
             let mut needs = vec![need(
                 When::Any(vec![form(), room(), haze()]),
                 "There is nothing here to look at",
-            )];
+            )
+            .add_particles()];
             if what.starts_with("move_") {
-                needs.push(need(picked("/camera/move"), "The camera is standing still"));
+                needs.push(need(picked("/camera/move"), "The camera is standing still")
+                .press("Start an orbit", &[("/camera/move", 1.0)]));
             }
             when_seen(needs)
         }
@@ -308,19 +399,21 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
         ["room", "embed"] => when_seen([needs_form()]),
         ["room", "anchor"] => when_seen([
             needs_form(),
-            need(When::Above("/room/embed".into(), 0.0), "The form ignores the room"),
+            need(When::Above("/room/embed".into(), 0.0), "The form ignores the room")
+                .press("Put the form in it", &[("/room/embed", 1.0)]),
         ]),
-        ["room", "fade"] => when_seen([need(room(), "The room is off")]),
+        ["room", "fade"] => when_seen([need(room(), "The room is off").show_room()]),
         // The room's shape also bends a form set in it, seen or not.
         ["room", _] => when_seen([need(
             When::Any(vec![room(), When::All(vec![When::Above("/room/embed".into(), 0.0), form()])]),
             "The room is off",
-        )]),
+        )
+        .show_room()]),
 
         // Pattern
         ["vec", "place"] => Some(vec![
             master_up(),
-            need(any_layer(), "No pattern is on"),
+            need(any_layer(), "No pattern is on").press("Add rings", &[("/l1/kind", 1.0)]),
         ]),
         ["pal", n, _] => {
             let ink: &'static [u32] = match n {
@@ -339,22 +432,32 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
         }
         [layer, what] if layer_index(layer).is_some() => {
             let i = layer_index(layer)?;
-            let kind = |kinds, why| need(When::Step(format!("/l{i}/kind"), kinds), why);
+            let addr = format!("/l{i}/kind");
+            let kind = |kinds, why, label, to| {
+                need(When::Step(addr.clone(), kinds), why).press(label, &[(&addr, to)])
+            };
             let mut needs =
                 vec![master_up()];
             if what != "kind" {
-                needs.push(need(layer_on(i), "This layer is off"));
+                needs.push(
+                    need(layer_on(i), "This layer is off").press("Add rings", &[(&addr, 1.0)]),
+                );
             }
             match what {
                 "freq" | "phase" | "drift" => {
-                    needs.push(need(repeats(i), "A single shape does not repeat"));
+                    needs.push(
+                        need(repeats(i), "A single shape does not repeat")
+                            .press("Use rings", &[(&addr, 1.0)]),
+                    );
                 }
                 "duty" => needs.push(kind(
                     &[1, 2, 6, 7],
                     "Only rings, stripes, rays and dots have a thickness",
+                    "Use rings",
+                    1.0,
                 )),
-                "sides" => needs.push(kind(&[4, 5], "Only a polygon or a star has sides")),
-                "inset" => needs.push(kind(&[5], "Only a star has points")),
+                "sides" => needs.push(kind(&[4, 5], "Only a polygon or a star has sides", "Use a polygon", 4.0)),
+                "inset" => needs.push(kind(&[5], "Only a star has points", "Use a star", 5.0)),
                 _ => {}
             }
             Some(needs)
@@ -363,14 +466,20 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
         // Finish
         ["fx", what] => match what {
             "zoom" | "spin" => {
-                when_seen([need(When::Above("/fx/trail".into(), 0.0), "There are no trails")])
+                when_seen([need(When::Above("/fx/trail".into(), 0.0), "There are no trails")
+                .press("Add trails", &[("/fx/trail", 0.85)])])
             }
             "exposure" | "burn" => {
-                when_seen([need(When::Above("/fx/grade".into(), 0.0), "The film finish is off")])
+                when_seen([need(When::Above("/fx/grade".into(), 0.0), "The film finish is off")
+                .press("Turn film on", &[("/fx/grade", 1.0)])])
             }
             _ => when_seen([]),
         },
-        ["bg", "alpha"] => when_seen([need(not(any_layer()), "Patterns print on solid paper")]),
+        ["bg", "alpha"] => when_seen([need(not(any_layer()), "Patterns print on solid paper")
+            .or(
+                "Turn the patterns off",
+                (1..=crate::params::VECTOR_LAYERS).map(|i| (format!("/l{i}/kind"), 0.0)).collect(),
+            )]),
         ["bg", _] => {
             Some(vec![master_up()])
         }
@@ -380,7 +489,7 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
         ["punch", "flash" | "invert"] => Some(vec![uncovered()]),
         ["punch", "freeze"] => Some(vec![
             master_up(),
-            need(moving(not(printed_over())), "A pattern printed on top covers this"),
+            uncovered_or_walking(),
         ]),
         ["punch", _] => when_seen([]),
         _ => None,
