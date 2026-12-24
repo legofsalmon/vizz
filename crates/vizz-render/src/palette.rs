@@ -71,7 +71,7 @@ impl Palettes {
 
         // Row 0 is never read — palette 0 is the original HSV colouring and
         // stays procedural, so `/particles/hue` keeps meaning what it did.
-        names[0] = "hsv".into();
+        names[0] = "one hue".into();
         for (i, (name, coeffs)) in BUILTINS.iter().enumerate() {
             let row = i + 1;
             names[row] = (*name).into();

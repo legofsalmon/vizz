@@ -6,6 +6,7 @@
 //! OSC surface. The panel writes targets exactly like the OSC listener
 //! does — it gets no privileged access to the renderer.
 
+use crate::stages::Row;
 use vizz_health::HealthSnapshot;
 use vizz_midi::{MidiMap, Source};
 use vizz_mod::{ModEngine, Rate, Shape};
@@ -1742,7 +1743,7 @@ fn binding_target(b: &vizz_midi::Binding) -> String {
                 p => format!("{p} = {v}"),
             }
         }
-        None => b.param.clone(),
+        None => crate::stages::full_name(&b.param),
     }
 }
 
@@ -2188,7 +2189,7 @@ fn modulation_section(
         ui.horizontal(|ui| {
             ui.add(vizz_design::controls::Switch::new(&mut route.enabled, ""));
             ui.label(format!("{} ->", route.source.label()));
-            ui.label(route.param.trim_start_matches('/'));
+            ui.label(crate::stages::full_name(&route.param)).on_hover_text(&route.param);
             ui.add(
                 egui::DragValue::new(&mut route.depth)
                     .speed(0.01)
@@ -3216,9 +3217,12 @@ fn params_section(
                 .on_hover_text("the list scrolls — or type here to jump");
         }
     });
-    let needle = filter.trim().to_ascii_lowercase();
+    let needle = filter.trim().to_lowercase();
     let changed_only = ui.ctx().data_mut(|d| *d.get_temp_mut_or(changed_id(), false));
     ui.memory_mut(|m| m.data.insert_temp(filter_id, filter));
+    if needle.is_empty() && !changed_only {
+        jump_row(ui);
+    }
 
     // As tall as the display allows, floored so a cramped window still
     // shows a few rows. There used to be a 320px ceiling here, which on
@@ -3233,30 +3237,24 @@ fn params_section(
                 // Flattened, like the name filter and for the same
                 // reason: you are asking a question about the whole
                 // list, not browsing it.
-                let mut hits = 0;
-                for (id, def) in registry.iter() {
-                    if is_transport(def) || !def.listed {
-                        continue;
-                    }
-                    if (registry.target(id) - def.default).abs() > 1e-6 {
-                        hits += 1;
-                        param_row(ui, registry, id, def, state, modulation, ranges, actions);
-                    }
-                }
-                if hits == 0 {
+                let changed = crate::stages::rows(registry)
+                    .into_iter()
+                    .filter(|r| (registry.target(r.id) - r.def.default).abs() > 1e-6)
+                    .collect();
+                if !flat_rows(ui, registry, changed, state, modulation, ranges, actions) {
                     ui.small("everything is at its default");
                 }
                 return;
             }
             if !needle.is_empty() {
-                // Filtering flattens: groups are for browsing, and when
+                // Filtering flattens: stages are for browsing, and when
                 // you have typed a name you already know what you want.
                 //
                 // Transport parameters *are* searchable here, unlike in the
-                // grouped list. Hiding them from the groups is about not
-                // putting them in misleading company; refusing to show one
-                // whose name has just been typed would be hiding it, which
-                // is a different and worse thing.
+                // stages. Hiding them from those is about not putting them
+                // in misleading company; refusing to show one whose name
+                // has just been typed would be hiding it, which is a
+                // different and worse thing.
                 //
                 // Driven ones are the exception, and for the opposite
                 // reason: there is nothing to offer. A transition owns
@@ -3265,101 +3263,23 @@ fn params_section(
                 // which is worse than not finding it. `/cloud/a` is
                 // merely unlisted — it has a better home in CLOUDS — and
                 // stays searchable.
-                let mut hits = 0;
-                for (id, def) in registry.iter() {
-                    if def.driven {
-                        continue;
-                    }
-                    if def.addr.to_ascii_lowercase().contains(&needle) {
-                        hits += 1;
-                        param_row(ui, registry, id, def, state, modulation, ranges, actions);
-                    }
-                }
-                if hits == 0 {
+                let mut hits: Vec<_> = crate::stages::rows(registry)
+                    .into_iter()
+                    .filter(|r| crate::stages::matches(r.def, &needle))
+                    .collect();
+                hits.extend(
+                    registry
+                        .iter()
+                        .filter(|(_, d)| !d.driven && (d.transport || !d.listed))
+                        .filter(|(_, d)| crate::stages::matches(d, &needle))
+                        .map(|(id, def)| crate::stages::Row { id, def, entry: None }),
+                );
+                if !flat_rows(ui, registry, hits, state, modulation, ranges, actions) {
                     ui.small(format!("nothing matches {needle:?}"));
                 }
                 return;
             }
-            // Grouped by the address's first segment, in registry order —
-            // which is the order they were authored in, and reads better
-            // than alphabetical. A flat list of thirty-seven means
-            // scrolling past everything to reach one control.
-            // All open by default. Collapsing is the user's call — and
-            // closing any group by default hides whatever is inside it,
-            // which for `master` would mean hiding the panic fader.
-            for section in sections(registry) {
-                // The section headings are the map: five words that say
-                // what the whole list is for, in the order a look gets
-                // built. Groups keep their own headers underneath.
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(section.title)
-                        .size(vizz_design::text::SECTION)
-                        .strong()
-                        .monospace()
-                        .color(vizz_design::ink::TERTIARY),
-                );
-                // Each section gets its own id namespace. Without it a
-                // group's id depends on how many widgets were emitted
-                // before it in this Ui — so adding the heading above
-                // shifted every following group's identity, and a
-                // CollapsingHeader whose id moves loses the open state
-                // that `default_open` set, drawing its header and
-                // nothing else. Salting per section makes a group's
-                // identity depend on where it *is*, not on what came
-                // before it.
-                ui.push_id(section.title, |ui| {
-                for group in section.groups {
-                    let name = group.name;
-                    let about = group.about;
-                    let title = if group.title.is_empty() { name } else { group.title };
-                    egui::CollapsingHeader::new(group.label(modulation, registry))
-                        .id_salt(name)
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            // What the group is for, in the group. A
-                            // title alone is only self-explanatory to
-                            // whoever chose it.
-                            ui.small(egui::RichText::new(about).color(vizz_design::ink::FAINT));
-                            let (loose, instances) = split_instances(&group);
-                            for (id, def) in loose {
-                                param_row(ui, registry, id, def, state, modulation, ranges, actions);
-                            }
-                            for (key, params) in instances {
-                                let in_use = instance_in_use(registry, &params);
-                                // Lit when it is doing something, so the
-                                // closed row still says which of the four
-                                // you are actually looking at.
-                                let label = egui::RichText::new(instance_label(&key))
-                                    .color(if in_use {
-                                        vizz_design::ink::PRIMARY
-                                    } else {
-                                        vizz_design::ink::TERTIARY
-                                    });
-                                egui::CollapsingHeader::new(label)
-                                    .id_salt(&key)
-                                    .default_open(in_use)
-                                    .show(ui, |ui| {
-                                        for (id, def) in params {
-                                            param_row(
-                                                ui, registry, id, def, state, modulation, ranges,
-                                                actions,
-                                            );
-                                        }
-                                    });
-                            }
-                            if name == "camera" {
-                                camera_buttons(ui, registry);
-                            }
-                            if name == "room" {
-                                room_buttons(ui, registry);
-                            }
-                        })
-                        .header_response
-                        .on_hover_text(format!("{title} — {about}"));
-                }
-                });
-            }
+            stages_list(ui, registry, state, modulation, ranges, actions);
         });
     // One pointer, not a second list: this footer used to carry its own
     // three-item shortcut digest, which drifted from the overlay's and
@@ -3367,276 +3287,194 @@ fn params_section(
     ui.small("? shows every shortcut");
 }
 
-/// A run of parameter rows, as the list hands them around.
-type Rows<'a> = Vec<(vizz_params::ParamId, &'a vizz_params::ParamDef)>;
+/// Rows with no folds round them, each run under a caption saying where it
+/// lives. False when there were none.
+fn flat_rows(
+    ui: &mut egui::Ui,
+    registry: &ParamRegistry,
+    rows: Vec<Row>,
+    state: &PanelState,
+    modulation: &mut ModEngine,
+    ranges: &mut vizz_mod::ranges::Ranges,
+    actions: &mut PanelActions,
+) -> bool {
+    let mut under = None;
+    for row in &rows {
+        let place = row.entry.map_or_else(|| "By address".to_string(), |e| e.place());
+        if under.as_ref() != Some(&place) {
+            ui.add_space(vizz_design::space::GAP);
+            caption(ui, &place);
+            under = Some(place);
+        }
+        param_row(ui, registry, row, state, modulation, ranges, actions);
+    }
+    !rows.is_empty()
+}
 
-/// Split a group's parameters into the ones that stand alone and the
-/// repeated instances underneath — the four vector layers, the four
-/// gravity wells, the two lamps, the four inks.
-///
-/// Two thirds of this list is repeated structure: sixteen identical
-/// parameter names four times over for the layers alone. Presented flat
-/// it reads as a hundred and fourteen unrelated rows, and reaching the
-/// camera means scrolling past four identical blocks. Presented as
-/// instances the names are stated once and an instance you are not using
-/// costs one row.
-///
-/// An instance is recognised two ways: a numeric segment after the
-/// prefix (`/gravity/2/x`, `/light/1/level`), or the prefix itself where
-/// a group claims several (`l1`…`l4`).
-fn split_instances<'a>(group: &Group<'a>) -> (Rows<'a>, Vec<(String, Rows<'a>)>) {
-    let mut loose: Rows<'a> = Vec::new();
-    let mut instances: Vec<(String, Rows<'a>)> = Vec::new();
-    // A group claiming more than one prefix has the prefixes *as* its
-    // instances — `l1/kind`, `l2/kind` and so on, with nothing numeric to
-    // key on. Written first as "does this differ from the group's name",
-    // which quietly left layer one loose and the other three nested: the
-    // same sixteen parameters presented two different ways in one group.
-    let by_prefix = group.prefixes.len() > 1;
-    for (id, def) in &group.params {
-        let rest = def.addr.trim_start_matches('/');
-        let (head, tail) = rest.split_once('/').unwrap_or((rest, ""));
-        let key = if by_prefix {
-            head.to_string()
-        } else {
-            match tail.split_once('/') {
-                // `gravity/2/x` — the instance is `2`.
-                Some((n, _)) if n.chars().all(|c| c.is_ascii_digit()) => n.to_string(),
-                _ => String::new(),
+/// A run of related controls named, with nothing drawn round it.
+fn caption(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(vizz_design::text::CAPTION)
+            .color(vizz_design::ink::TERTIARY),
+    );
+}
+
+/// The whole list, stage by stage. See `stages.rs` for what goes where.
+fn stages_list(
+    ui: &mut egui::Ui,
+    registry: &ParamRegistry,
+    state: &PanelState,
+    modulation: &mut ModEngine,
+    ranges: &mut vizz_mod::ranges::Ranges,
+    actions: &mut PanelActions,
+) {
+    let jump = ui.data_mut(|d| d.remove_temp::<&'static str>(jump_id()));
+    let rows = crate::stages::rows(registry);
+    for stage in rows.chunk_by(|a, b| a.entry.map(|e| e.stage) == b.entry.map(|e| e.stage)) {
+        let (title, job) = stage[0]
+            .entry
+            .map_or((crate::stages::UNPLACED, "see stages.rs"), |e| (e.stage, e.job));
+        ui.add_space(vizz_design::space::SECTION);
+        let heading = ui
+            .horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(vizz_design::text::BODY)
+                        .strong()
+                        .color(vizz_design::ink::PRIMARY),
+                );
+                caption(ui, job);
+            })
+            .response;
+        if jump == Some(title) {
+            heading.scroll_to_me(Some(egui::Align::TOP));
+        }
+        // Each stage gets its own id namespace, so a fold's identity
+        // depends on where it is and not on how many widgets came before
+        // it: a header whose id moves loses whether it was open.
+        ui.push_id(title, |ui| {
+            let mut opened = None;
+            if title == "Drawn as" {
+                opened = drawn_as_row(ui, registry);
             }
-        };
-        if key.is_empty() {
-            loose.push((*id, *def));
-            continue;
+            for fold in stage.chunk_by(|a, b| a.entry.map(|e| e.fold) == b.entry.map(|e| e.fold)) {
+                let Some(name) = fold[0].entry.and_then(|e| e.fold) else {
+                    for row in fold {
+                        param_row(ui, registry, row, state, modulation, ranges, actions);
+                    }
+                    if title == "Camera" {
+                        camera_buttons(ui, registry);
+                    }
+                    continue;
+                };
+                let changed = fold.iter().filter(|r| is_changed(registry, r)).count();
+                let moving = fold.iter().filter(|r| modulation.drives(&r.def.addr)).count();
+                // Lit when something in it is set, and said in words too,
+                // so a closed fold still tells you it is part of the look.
+                let label = egui::RichText::new(fold_label(name, changed, moving)).color(
+                    if changed + moving > 0 {
+                        vizz_design::ink::PRIMARY
+                    } else {
+                        vizz_design::ink::SECONDARY
+                    },
+                );
+                egui::CollapsingHeader::new(label)
+                    .id_salt(name)
+                    .default_open(changed > 0 || state.expand_sections)
+                    .open((opened == Some(name)).then_some(true))
+                    .show(ui, |ui| {
+                        let mut under = None;
+                        for row in fold {
+                            let one_of = row.entry.and_then(|e| e.one_of);
+                            if let Some(which) = one_of.filter(|_| one_of != under) {
+                                ui.add_space(vizz_design::space::GAP);
+                                caption(ui, which);
+                            }
+                            under = one_of;
+                            param_row(ui, registry, row, state, modulation, ranges, actions);
+                        }
+                        if name == crate::stages::ROOM {
+                            room_buttons(ui, registry);
+                        }
+                    });
+            }
+        });
+    }
+}
+
+fn is_changed(registry: &ParamRegistry, row: &Row) -> bool {
+    (registry.target(row.id) - row.def.default).abs() > 1e-6
+}
+
+/// A fold's heading: its name, how much of it is set, and how much of it
+/// is moving by itself.
+fn fold_label(name: &str, changed: usize, moving: usize) -> String {
+    let mut label = name.to_string();
+    if changed > 0 {
+        label += &format!("  ·  {changed} set");
+    }
+    if moving > 0 {
+        label += &format!("  ·  {moving} ~");
+    }
+    label
+}
+
+/// Which stage the next frame should bring to the top.
+fn jump_id() -> egui::Id {
+    egui::Id::new("stage-jump")
+}
+
+/// The stages by name, to go straight to one: the list is longer than any
+/// screen, and scrolling to look for a thing is how you lose your place.
+fn jump_row(ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = vizz_design::space::GAP;
+        for title in crate::stages::titles() {
+            if ui.small_button(title).on_hover_text("go to this part of the list").clicked() {
+                ui.data_mut(|d| d.insert_temp(jump_id(), title));
+            }
         }
-        match instances.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, v)) => v.push((*id, *def)),
-            None => instances.push((key, vec![(*id, *def)])),
+    });
+}
+
+/// Light, solid or paint, as the one choice it is. Returns the fold with
+/// the new choice's own controls when one was pressed, so it can open.
+fn drawn_as_row(ui: &mut egui::Ui, registry: &ParamRegistry) -> Option<&'static str> {
+    use crate::stages::DrawnAs;
+    registry.id("/particles/surface")?;
+    let now = DrawnAs::now(registry);
+    let mut opened = None;
+    ui.horizontal(|ui| {
+        ui.add_space(MARK_COL_W + ui.spacing().item_spacing.x);
+        for way in DrawnAs::ALL {
+            if ui.selectable_label(way == now, way.label()).on_hover_text(way.hint()).clicked() {
+                way.choose(registry);
+                opened = Some(way.fold());
+            }
         }
-    }
-    (loose, instances)
+    });
+    opened
 }
 
-/// Whether anything in this instance has been moved off its default.
-///
-/// What decides whether it opens on first sight. "Everything you have
-/// touched is open, everything you have not is one row" needs no
-/// per-group knowledge and is the answer to the question somebody
-/// opening this list is actually asking. egui remembers the state once
-/// it has been toggled, so this settles rather than reopening things
-/// underneath you as values change.
-fn instance_in_use(registry: &ParamRegistry, params: &[(vizz_params::ParamId, &vizz_params::ParamDef)]) -> bool {
-    params
-        .iter()
-        .any(|(id, def)| (registry.target(*id) - def.default).abs() > 1e-6)
-}
-
-/// What an instance is called on its row.
-///
-/// `l3` is the third vector layer and `2` is the third of something —
-/// neither reads as anything on its own, and the group header above
-/// already says which family it belongs to.
-fn instance_label(key: &str) -> String {
-    if let Some(n) = key.strip_prefix('l')
-        && n.chars().all(|c| c.is_ascii_digit())
-    {
-        return format!("layer {n}");
-    }
-    match key.parse::<u32>() {
-        // Addresses count from zero; people do not.
-        Ok(n) => format!("{}", n + 1),
-        Err(_) => key.to_string(),
-    }
-}
-
-/// One group of parameters, named for what it does.
-struct Group<'a> {
-    /// The address prefix this group collects, e.g. `particles`. Kept
-    /// because the camera and room buttons attach by it, and because a
-    /// stable id_salt must not change when a title is reworded.
-    name: &'a str,
-    /// Every prefix this group claims. More than one means the group's
-    /// instances *are* the prefixes — the four vector layers — rather
-    /// than a numbered segment inside one.
-    prefixes: &'static [&'static str],
-    /// What a person calls it. `pal` is a namespace; "palette" is the
-    /// thing on screen.
-    title: &'static str,
-    /// One line saying what the group is for, shown inside it. A group
-    /// called "vector layers" is only self-explanatory to whoever built
-    /// it.
-    about: &'static str,
-    params: Vec<(vizz_params::ParamId, &'a vizz_params::ParamDef)>,
-}
-
-impl Group<'_> {
-    /// Header text: the group and how many of its parameters are being
-    /// modulated, so a collapsed group still says whether something inside
-    /// it is moving on its own.
-    fn label(&self, modulation: &ModEngine, _reg: &ParamRegistry) -> String {
-        let moving = self
-            .params
-            .iter()
-            .filter(|(_, d)| modulation.drives(&d.addr))
-            .count();
-        if moving > 0 {
-            format!("{}  ({} · {moving}~)", self.title, self.params.len())
-        } else {
-            format!("{}  ({})", self.title, self.params.len())
-        }
-    }
-}
-
-/// The panel's shape: sections in the order you build a look, each
-/// holding groups named for what they change.
-///
-/// The list used to be generated from the first segment of every OSC
-/// address, which meant the screen showed the *network namespace* —
-/// `pal`, `vec`, `bg` and four peers called `l1`…`l4` sitting beside
-/// `particles`. That is the right structure for a wire protocol and the
-/// wrong one for a person: it groups by who owns the address rather
-/// than by what the control does, and it cannot say what a group is
-/// for.
-///
-/// This table is the human layout. It is deliberately a table and not a
-/// naming convention on the addresses, because the OSC surface is
-/// public and stable — renaming `/pal/0/r` to please a panel would
-/// break every show file and every script anyone has written.
-///
-/// A prefix missing from here still appears, under its own name, in a
-/// final "more" section. That is the rule that keeps this honest: a
-/// parameter added tomorrow shows up without being registered twice,
-/// and shows up somewhere visible enough that someone will come and
-/// place it properly.
-struct SectionSpec {
-    title: &'static str,
-    /// Address prefixes, in the order they should read.
-    ///
-    /// A slice per group rather than one prefix, so the four vector
-    /// layers — sixteen identically-named parameters each, thirty-six
-    /// per cent of the whole list — read as one thing with four of them
-    /// rather than as four unrelated groups you scroll past.
-    groups: &'static [(&'static [&'static str], &'static str, &'static str)],
-}
-
-const SECTIONS: &[SectionSpec] = &[
-    SectionSpec {
-        title: "SHAPE",
-        groups: &[
-            (
-                &["particles"],
-                "particles",
-                "how many points there are, how big and how bright",
-            ),
-            (
-                &["shape"],
-                "shape",
-                "which shape the points take, and the morph between two of them",
-            ),
-            (
-                &["gravity"],
-                "gravity",
-                "the attract / repel layer that pulls points off their shape",
-            ),
-        ],
-    },
-    SectionSpec {
-        title: "LOOK",
-        groups: &[
-            (&["color"], "colour", "palette choice, hue spread and saturation"),
-            (&["bg"], "background", "paper colour behind everything, and its alpha"),
-            (&["fx"], "effects", "the feedback chain: trails, zoom, spin, mirror, glow, and the graded finish"),
-        ],
-    },
-    SectionSpec {
-        title: "PRINT",
-        groups: &[
-            // One group, four layers. Sixteen identical parameter names
-            // repeated four times was the largest single block in the
-            // list and read as four unrelated things; as instances of
-            // one group the names are stated once and a layer you are
-            // not using is a closed row rather than sixteen open ones.
-            (
-                &["l1", "l2", "l3", "l4"],
-                "vector layers",
-                "hard-edged pattern over the point field — near frequencies interfere into moiré",
-            ),
-            // The inks belong with the layers that print in them. They
-            // were under LOOK, one section away from the only thing that
-            // uses them, next to the *other* colour system.
-            (&["pal"], "inks", "the four colours the vector layers print with"),
-            (
-                &["vec"],
-                "placement",
-                "whether the stack lives inside the feedback chain or prints clean over it",
-            ),
-        ],
-    },
-    SectionSpec {
-        title: "STAGE",
-        groups: &[
-            (&["camera"], "camera", "where you are standing: orbit, distance, lens and pan"),
-            (
-                &["light"],
-                "light",
-                "lamps you can move through the field, and how much light there is everywhere",
-            ),
-            (
-                &["sun"],
-                "sun",
-                "a directional key — only bites on a cloud that knows which way it faces",
-            ),
-            (&["room"], "room", "the box around the field, and its wireframe"),
-            (&["video"], "live video", "how an incoming picture becomes relief"),
-        ],
-    },
-    SectionSpec {
-        title: "OUTPUT",
-        groups: &[
-            (&["master"], "master", "the last thing before the output — dim, and the panic fader"),
-            (&["punch"], "punch", "the hold-to-engage gestures, also on the performance row"),
-        ],
-    },
-];
-
-/// How many parameter rows the list opens with, and how many it holds.
+/// How many control rows the list opens with, and how many it holds.
 ///
 /// Public so the app can measure it against the real registry — this
-/// crate's tests build a cut-down one. Two thirds of the list is repeated
-/// structure, and the whole point of splitting it into instances is that
-/// what you are not using costs a row rather than sixteen.
+/// crate's tests build a cut-down one. What a look is not using should
+/// cost it one line, not sixteen.
 pub fn default_row_count(registry: &ParamRegistry) -> (usize, usize) {
-    let mut visible = 0;
-    let mut open = 0;
-    for section in sections(registry) {
-        for group in section.groups {
-            let (loose, instances) = split_instances(&group);
-            visible += loose.len();
-            open += loose.len();
-            for (_, params) in instances {
-                visible += params.len();
-                if instance_in_use(registry, &params) {
-                    open += params.len();
-                }
-            }
-        }
-    }
-    (visible, open)
+    let rows = crate::stages::rows(registry);
+    let open = rows
+        .chunk_by(|a, b| a.entry.map(|e| (e.stage, e.fold)) == b.entry.map(|e| (e.stage, e.fold)))
+        .filter(|run| {
+            run[0].entry.is_none_or(|e| e.fold.is_none())
+                || run.iter().any(|r| is_changed(registry, r))
+        })
+        .map(<[Row]>::len)
+        .sum();
+    (rows.len(), open)
 }
 
-/// Every address prefix [`SECTIONS`] gives a home to.
-///
-/// Public so the app can hold it against the real registry — see the test
-/// that does. This crate's own tests build a cut-down registry, so the
-/// check has to live where the whole parameter table does.
-pub fn placed_groups() -> impl Iterator<Item = &'static str> {
-    SECTIONS
-        .iter()
-        .flat_map(|s| s.groups.iter().flat_map(|(prefixes, _, _)| prefixes.iter().copied()))
-}
-
-/// Split the registry by the first path segment, preserving registry order
-/// both within and between groups.
 /// Parameters that are transport, not look.
 ///
 /// These drive *when* and *whether* something happens rather than what it
@@ -3652,84 +3490,6 @@ pub fn placed_groups() -> impl Iterator<Item = &'static str> {
 /// is worse than a parameter you have to go one screen to find.
 fn is_transport(def: &vizz_params::ParamDef) -> bool {
     def.transport
-}
-
-/// A section of the parameter list: a title and the groups under it.
-struct Section<'a> {
-    title: &'static str,
-    groups: Vec<Group<'a>>,
-}
-
-/// Build the panel's sections from the registry.
-///
-/// Groups still come from the address prefix — that is what actually
-/// ties a set of parameters together — but their order, their titles
-/// and which section they sit in come from [`SECTIONS`]. Anything the
-/// table does not mention lands in a final "more" section under its own
-/// prefix, so a new parameter is never invisible.
-fn sections(registry: &ParamRegistry) -> Vec<Section<'_>> {
-    let mut by_prefix: Vec<(&str, Vec<(vizz_params::ParamId, &vizz_params::ParamDef)>)> =
-        Vec::new();
-    for (id, def) in registry.iter() {
-        if is_transport(def) || !def.listed {
-            continue;
-        }
-        let name = def
-            .addr
-            .trim_start_matches('/')
-            .split('/')
-            .next()
-            .unwrap_or("other");
-        match by_prefix.iter_mut().find(|(p, _)| *p == name) {
-            Some((_, params)) => params.push((id, def)),
-            None => by_prefix.push((name, vec![(id, def)])),
-        }
-    }
-
-    let mut out = Vec::new();
-    for spec in SECTIONS {
-        let mut groups = Vec::new();
-        for (prefixes, title, about) in spec.groups {
-            // `swap_remove`-by-search rather than a lookup: what is left
-            // over at the end is exactly the set nothing claimed, which
-            // is how the "more" section stays correct without a second
-            // list to keep in step.
-            let mut params = Vec::new();
-            let mut name = "";
-            for prefix in prefixes.iter() {
-                if let Some(i) = by_prefix.iter().position(|(p, _)| p == prefix) {
-                    let (found, mut got) = by_prefix.remove(i);
-                    if name.is_empty() {
-                        name = found;
-                    }
-                    params.append(&mut got);
-                }
-            }
-            if !params.is_empty() {
-                groups.push(Group { name, prefixes, title, about, params });
-            }
-        }
-        if !groups.is_empty() {
-            out.push(Section { title: spec.title, groups });
-        }
-    }
-    if !by_prefix.is_empty() {
-        // Unplaced. Named after their address because that is all this
-        // code knows about them — and visible, because a parameter you
-        // cannot find is worse than one in the wrong company.
-        let groups = by_prefix
-            .into_iter()
-            .map(|(name, params)| Group {
-                name,
-                prefixes: &[],
-                title: "",
-                about: "not yet placed in a section — see SECTIONS in panel.rs",
-                params,
-            })
-            .collect();
-        out.push(Section { title: "MORE", groups });
-    }
-    out
 }
 
 /// Getting back to a known camera.
@@ -3834,19 +3594,18 @@ const PARAM_LIST_MIN: f32 = 92.0;
 fn param_row(
     ui: &mut egui::Ui,
     registry: &ParamRegistry,
-    id: vizz_params::ParamId,
-    def: &vizz_params::ParamDef,
+    row: &Row,
     state: &PanelState,
     modulation: &mut ModEngine,
     ranges: &mut vizz_mod::ranges::Ranges,
     actions: &mut PanelActions,
 ) {
+    let Row { id, def, entry } = *row;
     let mut value = registry.target(id);
     ui.horizontal(|ui| {
-        // Inside a group the prefix is redundant and eats the width the
-        // slider needs; filtered results are flat, so they keep it.
-        let label = def.addr.trim_start_matches('/');
-        let short = label.split_once('/').map_or(label, |(_, rest)| rest);
+        // One with no name yet goes by its address, all of it: there is no
+        // heading over it to say what the rest of it was.
+        let short = entry.map_or(def.addr.trim_start_matches('/'), |e| e.name);
 
         // Global rather than part of a look. A preset does not capture
         // these and recalling one leaves them alone, which is correct —
@@ -3952,13 +3711,14 @@ fn param_row(
             egui::FontId::proportional(12.5),
             ui.visuals().text_color(),
         );
-        // The address and what it does: the address alone was the only
-        // hover on every row, and it taught nothing a newcomer could use.
-        name_resp.on_hover_text(if def.help.is_empty() {
+        // What it does in plain words, then the address and the manual's
+        // line for whoever is wiring a controller to it.
+        let wire = if def.help.is_empty() {
             def.addr.clone()
         } else {
             format!("{}  —  {}", def.addr, def.help)
-        });
+        };
+        name_resp.on_hover_text(entry.map_or(wire.clone(), |e| format!("{}\n\n{wire}", e.hint)));
         let mut slider =
             vizz_design::controls::Slider::new(&mut value, lo..=hi).clamping(egui::SliderClamping::Always);
         if def.labels.is_some() {
@@ -4447,56 +4207,15 @@ mod layout_tests {
         b.build()
     }
 
-    /// Every prefix the table names must be spelled the way the
-    /// registry spells it.
-    ///
-    /// A typo here is silent and expensive: the group simply never
-    /// matches, so its parameters fall through to "more" wearing their
-    /// raw address, which looks exactly like a parameter nobody has got
-    /// round to placing yet.
-    #[test]
-    fn every_named_section_group_matches_a_real_prefix() {
-        // The app's real address surface, as the panel will see it.
-        let addrs = [
-            "/particles/count", "/shape/mode", "/gravity/mode",
-            "/color/palette", "/pal/0/r", "/bg/red", "/fx/glow",
-            "/l1/kind", "/l2/kind", "/l3/kind", "/l4/kind", "/vec/place",
-            "/camera/orbit", "/room/size", "/video/depth",
-            "/master/dim", "/punch/flash",
-        ];
-        let reg = registry_with(&addrs);
-        let built = sections(&reg);
-        assert!(
-            !built.iter().any(|s| s.title == "MORE"),
-            "a known prefix fell through to MORE — check SECTIONS for a typo"
-        );
-        // And the titles are human, not namespaces.
-        let titles: Vec<&str> = built
-            .iter()
-            .flat_map(|s| s.groups.iter().map(|g| g.title))
-            .collect();
-        // `pal` is "inks" rather than "vector palette": it used to sit
-        // in LOOK, one section away from the only thing that prints in
-        // it and immediately beside the *point field's* palette, which
-        // is a different system with a similar name. It now lives with
-        // the layers, called what it is.
-        assert!(
-            titles.contains(&"inks"),
-            "the vector inks lost their name: {titles:?}"
-        );
-        assert!(!titles.contains(&"pal"), "a raw namespace reached the screen");
-        assert!(!titles.contains(&"l1"), "a raw namespace reached the screen");
-    }
-
     /// An unlisted parameter gets no row, and does not fall through to
-    /// MORE either.
+    /// the unplaced ones either.
     ///
     /// Both halves matter. The fallback exists so a parameter nobody
     /// placed is still visible, which is right — but an unlisted one has
-    /// been placed, somewhere better, and landing in MORE under a
-    /// developer's note would be the fallback undoing the decision. The
-    /// cloud pair is the case: `/cloud/a` is clicked by name in CLOUDS,
-    /// and the other two belong to whichever transition is running.
+    /// been placed, somewhere better, and landing there would be the
+    /// fallback undoing the decision. The cloud pair is the case:
+    /// `/cloud/a` is clicked by name in CLOUDS, and the other two belong
+    /// to whichever transition is running.
     #[test]
     fn an_unlisted_parameter_gets_no_row_anywhere() {
         let mut b = ParamRegistry::builder();
@@ -4505,40 +4224,22 @@ mod layout_tests {
         b.add(ParamDef::new("/cloud/b", 0.0, 8.0, 1.0).driven());
         b.add(ParamDef::new("/cloud/morph", 0.0, 1.0, 0.0).driven());
         let reg = b.build();
-        let built = sections(&reg);
-        let rows: Vec<&str> = built
-            .iter()
-            .flat_map(|s| s.groups.iter())
-            .flat_map(|g| g.params.iter().map(|(_, d)| d.addr.as_str()))
-            .collect();
-        assert_eq!(
-            rows,
-            vec!["/particles/count"],
-            "an unlisted parameter still drew a row"
-        );
-        assert!(
-            !built.iter().any(|s| s.title == "MORE"),
-            "the unlisted cloud pair fell through to MORE"
-        );
+        let rows: Vec<&str> =
+            crate::stages::rows(&reg).iter().map(|r| r.def.addr.as_str()).collect();
+        assert_eq!(rows, ["/particles/count"], "an unlisted parameter still drew a row");
     }
 
-    /// A parameter under a prefix nobody placed must still be drawn.
+    /// A parameter nobody placed must still be drawn.
     ///
-    /// The failure this prevents is the quiet one: a group added to the
+    /// The failure this prevents is the quiet one: a control added to the
     /// registry, forgotten in the table, and therefore invisible in the
     /// panel — which is how a control ships that only OSC can reach.
     #[test]
-    fn an_unplaced_prefix_still_appears() {
+    fn an_unplaced_parameter_still_appears() {
         let reg = registry_with(&["/particles/count", "/newthing/size"]);
-        let built = sections(&reg);
-        let more = built
-            .iter()
-            .find(|s| s.title == "MORE")
-            .expect("an unplaced prefix vanished from the panel");
-        assert!(
-            more.groups.iter().any(|g| g.name == "newthing"),
-            "the unplaced group is not in MORE"
-        );
+        let rows = crate::stages::rows(&reg);
+        assert_eq!(rows.last().map(|r| r.def.addr.as_str()), Some("/newthing/size"));
+        assert!(rows.last().is_some_and(|r| r.entry.is_none()));
     }
 
     /// Pressing `~` on a row gives that parameter its own modulator and
@@ -4723,110 +4424,41 @@ mod layout_tests {
         );
     }
 
-    /// The four vector layers are four instances of one group, and all
-    /// four the same way.
-    ///
-    /// Keyed at first on "does this prefix differ from the group's
-    /// name", which left layer one loose and the other three nested —
-    /// the same sixteen parameters presented two ways inside one group,
-    /// which is worse than either way on its own.
-    #[test]
-    fn every_vector_layer_is_an_instance() {
-        let addrs: Vec<String> = (1..=4)
-            .flat_map(|l| ["kind", "freq", "opacity"].map(move |f| format!("/l{l}/{f}")))
-            .collect();
-        let refs: Vec<&str> = addrs.iter().map(String::as_str).collect();
-        let reg = registry_with(&refs);
-        let built = sections(&reg);
-        let group = built
-            .iter()
-            .flat_map(|s| s.groups.iter())
-            .find(|g| g.title == "vector layers")
-            .expect("the layers group");
-        let (loose, instances) = split_instances(group);
-        assert!(loose.is_empty(), "{} parameters were left loose", loose.len());
-        let keys: Vec<&str> = instances.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, ["l1", "l2", "l3", "l4"]);
-        for (key, params) in &instances {
-            assert_eq!(params.len(), 3, "{key} has the wrong count");
-        }
-    }
-
-    /// A numbered family splits on its number, and the loose parameters
-    /// above it stay loose.
-    #[test]
-    fn a_numbered_family_splits_on_its_number() {
-        let reg = registry_with(&[
-            "/gravity/amount",
-            "/gravity/0/x",
-            "/gravity/0/strength",
-            "/gravity/1/x",
-            "/gravity/1/strength",
-        ]);
-        let built = sections(&reg);
-        let group = built
-            .iter()
-            .flat_map(|s| s.groups.iter())
-            .find(|g| g.title == "gravity")
-            .expect("the gravity group");
-        let (loose, instances) = split_instances(group);
-        assert_eq!(loose.len(), 1, "the master amount should stand alone");
-        assert_eq!(instances.len(), 2, "two wells");
-        // Counted from one on screen. Addresses count from zero; nobody
-        // reading a panel does.
-        assert_eq!(instance_label("0"), "1");
-        assert_eq!(instance_label("3"), "4");
-        assert_eq!(instance_label("l2"), "layer 2");
-    }
-
-    /// An instance opens on first sight when something in it is away
-    /// from its default, and stays shut when nothing is.
+    /// A fold nobody has touched costs one line, and one with something
+    /// set in it opens and says so.
     ///
     /// This is what makes the list short: two thirds of it is repeated
     /// structure, and a layer you are not using should cost one row
     /// rather than sixteen.
     #[test]
-    fn an_unused_instance_starts_closed() {
-        let reg = registry_with(&["/gravity/0/strength", "/gravity/1/strength"]);
-        let built = sections(&reg);
-        let group = built
-            .iter()
-            .flat_map(|s| s.groups.iter())
-            .find(|g| g.title == "gravity")
-            .expect("the gravity group");
-        let (_, instances) = split_instances(group);
-        assert!(
-            instances.iter().all(|(_, p)| !instance_in_use(&reg, p)),
-            "everything is at its default, so nothing should be open"
-        );
-        // Move one, and only that one opens.
-        let id = reg.id("/gravity/1/strength").expect("the address");
-        reg.set(id, reg.defs()[id.index()].max);
-        let (_, instances) = split_instances(group);
-        let open: Vec<&str> = instances
-            .iter()
-            .filter(|(_, p)| instance_in_use(&reg, p))
-            .map(|(k, _)| k.as_str())
-            .collect();
-        assert_eq!(open, ["1"], "the wrong instances opened");
+    fn an_unused_fold_starts_closed() {
+        let reg = registry_with(&["/shape/mode", "/l1/kind", "/l1/freq", "/l2/kind", "/l2/freq"]);
+        assert_eq!(default_row_count(&reg), (5, 1), "only the form should be on show");
+        reg.set_by_addr("/l2/kind", 1.0);
+        assert_eq!(default_row_count(&reg), (5, 3), "layer 2 should have opened, and only it");
+        assert_eq!(fold_label("Layer 2", 1, 0), "Layer 2  ·  1 set");
+        assert_eq!(fold_label("Layer 2", 0, 0), "Layer 2");
     }
 
-    /// Sections read in the order a look gets built, and every group
-    /// carries a line saying what it is for.
+    /// Names are painted into a fixed column in front of the slider, so
+    /// one that is too long runs under it.
     #[test]
-    fn sections_are_ordered_and_every_group_explains_itself() {
-        let order: Vec<&str> = SECTIONS.iter().map(|s| s.title).collect();
-        assert_eq!(order, ["SHAPE", "LOOK", "PRINT", "STAGE", "OUTPUT"]);
-        for spec in SECTIONS {
-            for (prefixes, title, about) in spec.groups {
-                assert!(!prefixes.is_empty(), "a group claims no prefixes at all");
-                assert!(!title.is_empty(), "{prefixes:?} has no human title");
-                assert!(
-                    about.len() > 20,
-                    "{prefixes:?}'s caption is too short to say anything useful"
-                );
+    fn every_name_fits_its_column() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            for e in crate::stages::entries() {
+                let width = ui
+                    .painter()
+                    .layout_no_wrap(
+                        e.name.to_string(),
+                        egui::FontId::proportional(12.5),
+                        egui::Color32::WHITE,
+                    )
+                    .rect
+                    .width();
+                assert!(width <= NAME_COL_W, "{:?} is {width} wide", e.name);
             }
-        }
+        });
     }
 }
 
@@ -4883,7 +4515,7 @@ mod binding_table_tests {
         assert_eq!(row("/preset/recall", Some(12.0)), "look 12");
         assert_eq!(row("/deck/select", Some(2.0)), "page 2");
         assert_eq!(row("/punch/black", Some(1.0)), "/punch/black = 1");
-        assert_eq!(row("/fx/glow", None), "/fx/glow");
+        assert_eq!(row("/fx/glow", None), "Finish · Glow");
     }
 }
 

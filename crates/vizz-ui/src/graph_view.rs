@@ -945,12 +945,18 @@ fn node_editor(
         NodeKind::Param { addr, depth } => {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("param")
-                    .selected_text(if addr.is_empty() { "— pick —" } else { addr.as_str() })
+                    .selected_text(if addr.is_empty() {
+                        "— pick —".to_string()
+                    } else {
+                        crate::stages::full_name(addr)
+                    })
                     .width(180.0)
                     .show_ui(ui, |ui| {
-                        for (_, def) in registry.iter() {
+                        for def in crate::stages::all(registry) {
+                            let name = crate::stages::full_name(&def.addr);
                             if ui
-                                .selectable_label(addr.as_str() == def.addr, &def.addr)
+                                .selectable_label(addr.as_str() == def.addr, name)
+                                .on_hover_text(&def.addr)
                                 .clicked()
                             {
                                 *addr = def.addr.clone();

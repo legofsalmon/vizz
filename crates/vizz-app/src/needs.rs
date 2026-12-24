@@ -238,7 +238,7 @@ pub fn needs_for(addr: &str) -> Option<Vec<Need<String>>> {
             needs_form(),
             need(
                 not(When::AtLeast("/color/palette".into(), 1.0)),
-                "Only tints the single-hue palette",
+                "Only tints the one-hue palette",
             ),
         ]),
 
