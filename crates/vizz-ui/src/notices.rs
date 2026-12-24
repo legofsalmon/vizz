@@ -45,12 +45,29 @@ struct Notice {
 #[derive(Debug, Default)]
 pub struct Notices {
     items: Vec<Notice>,
+    /// What [`Notices::latest`] last said.
+    latest: Option<String>,
 }
 
 impl Notices {
     /// Confirmation of something that worked ("saved 'warehouse 2am'").
     pub fn info(&mut self, text: impl Into<String>) {
         self.push(Level::Info, text.into());
+    }
+
+    /// The latest of a run of the same kind of thing, in the row the last
+    /// one had: ten undos are one line that keeps up, not ten rows with a
+    /// failure pushed off the top.
+    pub fn latest(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if let Some(was) = self.latest.replace(text.clone())
+            && let Some(n) = self.items.iter_mut().find(|n| n.text == was)
+        {
+            n.text = text;
+            n.shown = n.shown.map(|_| Instant::now());
+            return;
+        }
+        self.info(text);
     }
 
     /// Something failed and the performer needs to know from across the
@@ -239,5 +256,17 @@ mod tests {
             n.info(format!("note {i}"));
         }
         assert_eq!(n.items.len(), MAX_ROWS);
+    }
+
+    #[test]
+    fn a_run_of_undos_is_one_row_that_keeps_up() {
+        let mut n = Notices::default();
+        n.error("disk full");
+        for i in 0..10 {
+            n.latest(format!("undid {i}"));
+        }
+        let text = drawn_text(&mut n);
+        assert_eq!(n.items.len(), 2);
+        assert!(text.contains("disk full") && text.contains("undid 9"), "{text}");
     }
 }

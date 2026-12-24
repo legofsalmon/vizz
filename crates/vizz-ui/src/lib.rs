@@ -14,6 +14,7 @@ pub mod panel;
 pub mod theme;
 pub mod performance;
 pub mod project_bar;
+pub mod history;
 mod reasons;
 pub mod stages;
 pub mod thumbs;
@@ -78,6 +79,7 @@ fn shortcuts_overlay(ctx: &egui::Context, open: &mut bool) {
                 ("V", "watch the output — the controls stand aside (performance layout)"),
                 ("T", "tap the tempo — three taps set it"),
                 ("/", "filter the parameter list"),
+                ("Ctrl/⌘ Z", "undo your last change · with shift, redo it"),
                 ("?", "this list"),
                 ("F11", "fullscreen"),
                 ("Esc", "quit — twice, to mean it · in fullscreen the first Esc only leaves it"),
@@ -366,6 +368,28 @@ impl Punch {
     }
 }
 
+/// Where each look is drawn, as its place in the list: those built on the
+/// same thing together, in the order that thing first appears, and the ones
+/// that do not say at the end.
+pub(crate) fn by_source(presets: &[PresetEntry]) -> Vec<usize> {
+    let first = |i: usize| {
+        let source = presets[i].source.as_deref();
+        let at = presets.iter().position(|p| p.source.as_deref() == source);
+        (source.is_none(), at)
+    };
+    let mut order: Vec<usize> = (0..presets.len()).collect();
+    order.sort_by_cached_key(|&i| first(i));
+    order
+}
+
+/// Something to do to the edits so far.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    Undo,
+    Redo,
+    PutBack,
+}
+
 pub struct Gui {
     ctx: egui::Context,
     state: egui_winit::State,
@@ -395,6 +419,15 @@ pub struct Gui {
     pub focus_filter: bool,
     /// A number key was pressed: fire this preset slot.
     pub preset_key: Option<u32>,
+    /// Undoing or redoing the opening of a look moved the mark back to
+    /// this one, or to none. Taken by the app like `preset_key`.
+    pub look_mark: Option<Option<String>>,
+    edits: history::History,
+    /// Undo or redo was asked for, by key or button; done in [`Self::tick`]
+    /// so it is never mistaken for an edit made while drawing.
+    asked: Option<Asked>,
+    /// The pad a scene was last seen heading for or resting on.
+    scene_seen: Option<usize>,
     /// Punch keys that went down or came up this frame — (which,
     /// engaged). Taken by the app like `preset_key`, so there is one path
     /// writing the parameter whether it came from a key, a note or the
@@ -480,6 +513,10 @@ impl Gui {
             quit_armed: false,
             focus_filter: false,
             preset_key: None,
+            look_mark: None,
+            edits: Default::default(),
+            asked: None,
+            scene_seen: None,
             punch_keys: Vec::new(),
             welcome: false,
             welcome_dismissed: false,
@@ -701,6 +738,20 @@ impl Gui {
                     self.graph_open = !self.graph_open;
                     return true;
                 }
+                // Shift is the way forward again; Ctrl Y is Windows's.
+                winit::keyboard::Key::Character(c)
+                    if self.command_held() && c.eq_ignore_ascii_case("z") =>
+                {
+                    let redo = self.state.egui_input().modifiers.shift;
+                    self.asked = Some(if redo { Asked::Redo } else { Asked::Undo });
+                    return true;
+                }
+                winit::keyboard::Key::Character(c)
+                    if self.command_held() && c.eq_ignore_ascii_case("y") =>
+                {
+                    self.asked = Some(Asked::Redo);
+                    return true;
+                }
                 winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("t") => {
                     self.tap_key = true;
                     return true;
@@ -781,6 +832,11 @@ impl Gui {
         }
         self.pointer.note(event);
         self.state.on_window_event(window, event).consumed
+    }
+
+    /// Ctrl, or the Mac's command key.
+    fn command_held(&self) -> bool {
+        self.state.egui_input().modifiers.command
     }
 
     fn dismiss_welcome(&mut self) {
@@ -870,8 +926,77 @@ impl Gui {
     /// Once a frame, whether or not anything of ours is on screen: a
     /// control that "Show me" is moving has to be put back even if the
     /// panel was hidden halfway.
-    pub fn tick(&self, registry: &ParamRegistry) {
+    pub fn tick(&mut self, registry: &ParamRegistry) {
         reasons::tick(&self.ctx, registry);
+        if self.asked.is_some() {
+            reasons::stop(&self.ctx, registry);
+        }
+        match self.asked.take() {
+            Some(Asked::PutBack) => {
+                if let Some(name) = self.edits.put_back(registry) {
+                    self.notices.latest(format!("{name} is back as it was"));
+                }
+            }
+            Some(way) => {
+                let (did, moved) = if way == Asked::Undo {
+                    ("undid", self.edits.undo(registry))
+                } else {
+                    ("redid", self.edits.redo(registry))
+                };
+                if let Some(moved) = moved {
+                    self.notices.latest(format!("{did} {}", moved.label));
+                    if let Some(id) = moved.only {
+                        reasons::show(&self.ctx, id);
+                    }
+                    if moved.look.is_some() {
+                        self.look_mark = moved.look;
+                    }
+                }
+            }
+            None => {}
+        }
+        self.edits.settle(self.standing(registry));
+    }
+
+    /// Where every control stands. One being shown off still belongs where
+    /// it was.
+    fn standing(&self, registry: &ParamRegistry) -> Vec<f32> {
+        let mut now = history::values(registry);
+        if let Some((id, was, _)) = reasons::sweeping(&self.ctx) {
+            now[id.index()] = was;
+        }
+        now
+    }
+
+    /// A look was opened or saved, by any route.
+    pub fn look_opened(&mut self, registry: &ParamRegistry, name: &str) {
+        self.edits.opened(registry, name);
+    }
+
+    /// A look has a new name, and it may be the one on screen.
+    pub fn look_renamed(&mut self, from: &str, to: &str) {
+        self.edits.renamed(from, to);
+    }
+
+    /// Run something a press on the panel asked the app to do, so that it
+    /// can be undone like what the panel does itself.
+    pub fn as_a_step(&mut self, registry: &ParamRegistry, f: impl FnOnce()) {
+        let before = history::values(registry);
+        f();
+        self.edits.drawn(registry, &before, false);
+    }
+
+    /// The screens are drawn: keep what they did to the controls.
+    fn keep_edits(&mut self, registry: &ParamRegistry, mut before: Vec<f32>) {
+        // Taking hold of a control while it is being shown off is a change
+        // from where it was, not from wherever the show had got to.
+        if let Some((id, was, last)) = reasons::sweeping(&self.ctx)
+            && registry.target(id) != last
+        {
+            before[id.index()] = was;
+        }
+        let holding = self.ctx.input(|i| i.pointer.any_down());
+        self.edits.drawn(registry, &before, holding);
     }
 
     /// Draw the panel into `target` within the current frame's encoder.
@@ -900,6 +1025,15 @@ impl Gui {
         }
         state.frame_times_ms = self.history.clone();
         state.focus_filter = std::mem::take(&mut self.focus_filter);
+        // A scene on its way in replaces the look, so there is no longer
+        // one to count changes from.
+        let scene = state.grid.in_flight.map(|(slot, _)| slot).or(state.grid.current);
+        if scene.is_some() && scene != self.scene_seen {
+            self.edits.left_look();
+        }
+        self.scene_seen = scene;
+        state.edits = self.edits.view(registry, &self.standing(registry));
+        let before = history::values(registry);
         self.check_stuck_pointer();
 
         let input = self.state.take_egui_input(window);
@@ -931,8 +1065,10 @@ impl Gui {
         drop_hint(&self.ctx);
         self.notices.draw(&self.ctx);
         if self.performance {
-            return self
+            let done = self
                 .render_performance(window, device, queue, encoder, target, registry, state, modulation, size_px);
+            self.keep_edits(registry, before);
+            return done;
         }
         let mut actions = if self.visible {
             panel::draw(&self.ctx, registry, &state, modulation, &mut self.ranges)
@@ -948,6 +1084,12 @@ impl Gui {
             log::error!("could not save slider ranges: {e:#}");
             self.notices.error(format!("could not save the slider ranges: {e}"));
         }
+        self.asked = match () {
+            _ if actions.undo => Some(Asked::Undo),
+            _ if actions.redo => Some(Asked::Redo),
+            _ if actions.put_back => Some(Asked::PutBack),
+            _ => self.asked,
+        };
         // The panel's button and the G key take the same door.
         if actions.open_canvas {
             self.graph_open = true;
@@ -976,6 +1118,7 @@ impl Gui {
                 });
             self.graph_open = open;
         }
+        self.keep_edits(registry, before);
         let output = self.ctx.end_pass();
         self.state
             .handle_platform_output(window, output.platform_output);
@@ -1447,6 +1590,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1506,6 +1650,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1574,6 +1719,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1634,6 +1780,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1702,6 +1849,7 @@ mod tests {
             audio_auto_bpm: true,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1806,6 +1954,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1859,6 +2008,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2028,6 +2178,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2085,6 +2236,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2171,6 +2323,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2239,6 +2392,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2307,6 +2461,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: vec!["torso-scan".into(), "logo.png".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2378,6 +2533,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: vec!["torso-scan".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2514,6 +2670,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn grouping_moves_a_look_and_not_its_number() {
+        let looks = ["built in", "built in", "sand", "", "Lorenz", "sand"].map(|source| PresetEntry {
+            name: "x".into(),
+            builtin: false,
+            about: None,
+            source: (!source.is_empty()).then(|| source.into()),
+        });
+        assert_eq!(by_source(&looks), [0, 1, 2, 5, 4, 3]);
+    }
+
     /// The palette list is a picker, not a legend: clicking a name sets
     /// `/color/palette` to its row.
     #[test]
@@ -2564,7 +2731,8 @@ mod tests {
             ctx.begin_pass(input);
             let _ = panel::draw(&ctx, &reg, &state, &mut vizz_mod::ModEngine::with_defaults(), &mut Default::default());
             let out = ctx.end_pass();
-            if at.is_none() {
+            // Where it settled, not where it was first painted.
+            if i < 6 {
                 at = find(&out.shapes, "ember");
             }
         }
@@ -2602,6 +2770,7 @@ mod tests {
             audio_auto_bpm: false,
             modulated: Vec::new(),
             facts: Vec::new(),
+            edits: Default::default(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,

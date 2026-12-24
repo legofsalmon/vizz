@@ -1655,6 +1655,7 @@ impl App {
         // without a migration and without asking.
         if let Some(name) = self.engine.take_recalled() {
             self.thumbs.if_missing(&name);
+            state.gui.look_opened(&self.params.registry, &name);
         }
         // And said. A key, a tile, a note, an OSC message: every path
         // ended in a log line and a stroke on a tile that may be off the
@@ -1821,6 +1822,11 @@ impl App {
         // The preset key is taken outside, because a number key fires a slot
         // whether or not the panel is up — that is most of the point of it.
         let preset_key = state.gui.preset_key.take();
+        // Undoing the opening of a look moves the mark back with it.
+        if let Some(name) = state.gui.look_mark.take() {
+            let at = |n: String| preset_entries(&self.library).iter().position(|e| e.name == n);
+            self.engine.mark_preset(name.and_then(at).map_or(0, |i| i + 1));
+        }
         // The first-launch card, and what it leaves behind: once it has
         // been seen, it has been seen.
         if std::mem::take(&mut self.welcome_pending) {
@@ -2082,6 +2088,8 @@ impl App {
                     &state.scene,
                     self.video.as_ref().is_some_and(|v| v.connected()),
                 ),
+                // The GUI's own, filled in as it draws.
+                edits: Default::default(),
                 presets: preset_entries(&self.library),
                 thumb_revision: self.thumbs.revision,
             preset_current: self.engine.current_preset(),
@@ -2173,7 +2181,9 @@ impl App {
                 // drop path makes, so there is one way a cloud gets on
                 // screen rather than two that can disagree.
                 if let Some(slot) = actions.cloud_show {
-                    Self::show_cloud_slot(&self.params, slot);
+                    state.gui.as_a_step(&self.params.registry, || {
+                        Self::show_cloud_slot(&self.params, slot);
+                    });
                 }
                 // Start or stop receiving a live cloud. Failing to
                 // connect is a notice, not a crash: the usual cause is
@@ -2350,7 +2360,7 @@ impl App {
                     || actions.preset_delete.is_some()
                     || actions.preset_rename.is_some();
                 let looks_before = reorders.then(|| look_names(&self.library));
-                apply_preset_actions(
+                let saved = apply_preset_actions(
                     &actions,
                     &self.params.registry,
                     &mut self.library,
@@ -2358,10 +2368,18 @@ impl App {
                     &self.clouds,
                     &mut self.thumbs,
                 );
+                // Saving over the look already showing recalls nothing, and
+                // what was saved is now what it is measured from.
+                if let Some(name) = saved {
+                    state.gui.look_opened(&self.params.registry, &name);
+                }
                 let renamed = actions.preset_rename.as_ref().and_then(|(from, to)| {
                     apply_preset_rename(from, to, &mut self.engine, &mut self.library, &mut notes)
                         .map(|saved| (from.clone(), saved))
                 });
+                if let Some((from, to)) = &renamed {
+                    state.gui.look_renamed(from, to);
+                }
                 if let Some(before) = looks_before {
                     follow_recall_bindings(
                         &before,
@@ -2405,7 +2423,19 @@ impl App {
                 // re-apply: without it the key for the preset already
                 // recalled is dead, and "snap back after tweaking" is the
                 // main thing the keys are pressed for.
-                if let Some(slot) = preset_key {
+                // A click in the panel's list is the same press by name. It
+                // used to load the file itself, so the list went on marking
+                // the look before it and a scene on its way in ate the click.
+                let clicked = actions.preset_load.as_ref().and_then(|name| {
+                    if vizz_mod::preset::by_name(name).is_none() {
+                        log::error!("preset {name} could not be read");
+                        notes.push((true, format!("preset '{name}' could not be read")));
+                        return None;
+                    }
+                    let at = preset_entries(&self.library).iter().position(|e| e.name == *name)?;
+                    Some(at as u32 + 1)
+                });
+                if let Some(slot) = preset_key.or(clicked) {
                     self.engine.retrigger_preset();
                     self.params
                         .registry
@@ -3258,35 +3288,14 @@ fn preset_entries(library: &vizz_mod::preset::Library) -> Vec<vizz_ui::PresetEnt
                     about: None,
                 }),
         )
-        // Sorted so each source's looks are contiguous, which is what
-        // makes a group a group. A stable sort, so within a source the
-        // order is the one the library returned — built-ins first, then
-        // user looks alphabetically, exactly as before.
-        .collect::<Vec<_>>()
-        .tap_sorted_by_source()
-}
-
-
-/// Group a preset listing by source without disturbing order within a
-/// group.
-trait SortedBySource {
-    fn tap_sorted_by_source(self) -> Vec<vizz_ui::PresetEntry>;
-}
-
-impl SortedBySource for Vec<vizz_ui::PresetEntry> {
-    fn tap_sorted_by_source(mut self) -> Vec<vizz_ui::PresetEntry> {
-        // "other" last: looks saved before presets recorded a source
-        // have nothing useful to say about themselves, and putting the
-        // unknowns at the top would bury the groups that do.
-        self.sort_by(|a, b| {
-            let key = |e: &vizz_ui::PresetEntry| match e.source.as_deref() {
-                None => (1, String::new()),
-                Some(s) => (0, s.to_string()),
-            };
-            key(a).cmp(&key(b))
-        });
-        self
-    }
+        // In the order `/preset/recall` counts them, and no other: an
+        // entry's place here is the slot its tile fires, the number drawn
+        // on it and the number a MIDI button learns. It was sorted by
+        // source once, so with one look of your own saved, slot 1 on
+        // screen was yours and slot 1 in the engine was Slow bloom, and
+        // saving opened the wrong look over the one just saved. A screen
+        // that groups them groups what it draws.
+        .collect()
 }
 
 /// The gravity grid, resolved against the gravity preset library.
@@ -4057,6 +4066,7 @@ fn source_now(registry: &vizz_params::ParamRegistry, clouds: &[String]) -> Optio
     )
 }
 
+/// Save, photograph and delete looks. Returns the name one was saved under.
 fn apply_preset_actions(
     actions: &vizz_ui::PanelActions,
     registry: &vizz_params::ParamRegistry,
@@ -4067,17 +4077,9 @@ fn apply_preset_actions(
     clouds: &[String],
     // Takes the picture that goes on the look's tile.
     thumbs: &mut crate::thumbshot::Shutter,
-) {
+) -> Option<String> {
     use vizz_mod::preset;
-    if let Some(name) = &actions.preset_load {
-        match preset::by_name(name) {
-            Some(p) => log::info!("recalled preset {name} ({} parameters)", p.apply(registry)),
-            None => {
-                log::error!("preset {name} could not be read");
-                notes.push((true, format!("preset '{name}' could not be read")));
-            }
-        }
-    }
+    let mut written = None;
     // Both of these change what is on disk, so the cached listing is
     // refreshed rather than left to the interval — a preset you just saved
     // has to be on the assign menu now, not in up to two seconds.
@@ -4106,6 +4108,7 @@ fn apply_preset_actions(
                 ) {
                     registry.set(recall, i as f32 + 1.0);
                 }
+                written = Some(saved);
             }
             Err(e) => {
                 log::error!("could not save preset {name}: {e:#}");
@@ -4135,6 +4138,7 @@ fn apply_preset_actions(
             }
         }
     }
+    written
 }
 
 /// A look renamed from either list. The file moves, every pad on every
@@ -4905,6 +4909,29 @@ mod generator_catalogue_tests {
                 vizz_mod::generators::simulation_by_id(id).is_some(),
                 "the simulation '{id}' runs but the catalogue does not list it"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod preset_order_tests {
+    use super::*;
+
+    /// The slot a tile shows is the slot the engine opens. They were two
+    /// orders, and saving a look built on "Lorenz" opened Slow bloom over
+    /// it, because a capital letter sorts before "built in".
+    #[test]
+    fn a_look_is_listed_in_the_slot_that_opens_it() {
+        let (_guard, _tmp) = crate::test_env::scoped("preset-order");
+        for (name, source) in [("Zed", "Lorenz"), ("Ann", "sand"), ("Mid", "Lorenz")] {
+            let look = vizz_mod::preset::Preset::default().with_source(Some(source.into()));
+            vizz_mod::preset::save(name, &look).expect("saving");
+        }
+        let listed = preset_entries(&vizz_mod::preset::Library::default());
+        assert_eq!(listed.len(), vizz_mod::preset::BUILTINS.len() + 3);
+        for (i, entry) in listed.iter().enumerate() {
+            let (opens, _) = vizz_mod::preset::by_index(i).expect("a look");
+            assert_eq!(entry.name, opens, "slot {}", i + 1);
         }
     }
 }
