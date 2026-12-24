@@ -3288,35 +3288,14 @@ fn preset_entries(library: &vizz_mod::preset::Library) -> Vec<vizz_ui::PresetEnt
                     about: None,
                 }),
         )
-        // Sorted so each source's looks are contiguous, which is what
-        // makes a group a group. A stable sort, so within a source the
-        // order is the one the library returned — built-ins first, then
-        // user looks alphabetically, exactly as before.
-        .collect::<Vec<_>>()
-        .tap_sorted_by_source()
-}
-
-
-/// Group a preset listing by source without disturbing order within a
-/// group.
-trait SortedBySource {
-    fn tap_sorted_by_source(self) -> Vec<vizz_ui::PresetEntry>;
-}
-
-impl SortedBySource for Vec<vizz_ui::PresetEntry> {
-    fn tap_sorted_by_source(mut self) -> Vec<vizz_ui::PresetEntry> {
-        // "other" last: looks saved before presets recorded a source
-        // have nothing useful to say about themselves, and putting the
-        // unknowns at the top would bury the groups that do.
-        self.sort_by(|a, b| {
-            let key = |e: &vizz_ui::PresetEntry| match e.source.as_deref() {
-                None => (1, String::new()),
-                Some(s) => (0, s.to_string()),
-            };
-            key(a).cmp(&key(b))
-        });
-        self
-    }
+        // In the order `/preset/recall` counts them, and no other: an
+        // entry's place here is the slot its tile fires, the number drawn
+        // on it and the number a MIDI button learns. It was sorted by
+        // source once, so with one look of your own saved, slot 1 on
+        // screen was yours and slot 1 in the engine was Slow bloom, and
+        // saving opened the wrong look over the one just saved. A screen
+        // that groups them groups what it draws.
+        .collect()
 }
 
 /// The gravity grid, resolved against the gravity preset library.
@@ -4930,6 +4909,29 @@ mod generator_catalogue_tests {
                 vizz_mod::generators::simulation_by_id(id).is_some(),
                 "the simulation '{id}' runs but the catalogue does not list it"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod preset_order_tests {
+    use super::*;
+
+    /// The slot a tile shows is the slot the engine opens. They were two
+    /// orders, and saving a look built on "Lorenz" opened Slow bloom over
+    /// it, because a capital letter sorts before "built in".
+    #[test]
+    fn a_look_is_listed_in_the_slot_that_opens_it() {
+        let (_guard, _tmp) = crate::test_env::scoped("preset-order");
+        for (name, source) in [("Zed", "Lorenz"), ("Ann", "sand"), ("Mid", "Lorenz")] {
+            let look = vizz_mod::preset::Preset::default().with_source(Some(source.into()));
+            vizz_mod::preset::save(name, &look).expect("saving");
+        }
+        let listed = preset_entries(&vizz_mod::preset::Library::default());
+        assert_eq!(listed.len(), vizz_mod::preset::BUILTINS.len() + 3);
+        for (i, entry) in listed.iter().enumerate() {
+            let (opens, _) = vizz_mod::preset::by_index(i).expect("a look");
+            assert_eq!(entry.name, opens, "slot {}", i + 1);
         }
     }
 }

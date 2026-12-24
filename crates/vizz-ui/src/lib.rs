@@ -368,6 +368,20 @@ impl Punch {
     }
 }
 
+/// Where each look is drawn, as its place in the list: those built on the
+/// same thing together, in the order that thing first appears, and the ones
+/// that do not say at the end.
+pub(crate) fn by_source(presets: &[PresetEntry]) -> Vec<usize> {
+    let first = |i: usize| {
+        let source = presets[i].source.as_deref();
+        let at = presets.iter().position(|p| p.source.as_deref() == source);
+        (source.is_none(), at)
+    };
+    let mut order: Vec<usize> = (0..presets.len()).collect();
+    order.sort_by_cached_key(|&i| first(i));
+    order
+}
+
 /// Something to do to the edits so far.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Asked {
@@ -2654,6 +2668,17 @@ mod tests {
         for name in ["Warehouse", "Warehouse 2"] {
             assert!(text.contains(name), "{name} went missing: {text}");
         }
+    }
+
+    #[test]
+    fn grouping_moves_a_look_and_not_its_number() {
+        let looks = ["built in", "built in", "sand", "", "Lorenz", "sand"].map(|source| PresetEntry {
+            name: "x".into(),
+            builtin: false,
+            about: None,
+            source: (!source.is_empty()).then(|| source.into()),
+        });
+        assert_eq!(by_source(&looks), [0, 1, 2, 5, 4, 3]);
     }
 
     /// The palette list is a picker, not a legend: clicking a name sets

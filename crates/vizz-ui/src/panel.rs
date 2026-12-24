@@ -2842,12 +2842,11 @@ fn presets_section(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelAct
             // you called the thing when you loaded it, so it is already
             // the words you would think in.
             //
-            // Order is preserved within and across groups so the slot
-            // numbers stay in sequence: they are what /preset/recall and
-            // a MIDI button address, and reordering them to make the
-            // grouping tidy would silently remap every binding.
+            // Each keeps its own slot number wherever it is drawn: that is
+            // what /preset/recall and a MIDI button address.
             let mut last_group: Option<&str> = None;
-            for (i, p) in state.presets.iter().enumerate() {
+            for i in crate::by_source(&state.presets) {
+                let p = &state.presets[i];
                 let group = p.source.as_deref().unwrap_or("other");
                 if last_group != Some(group) {
                     last_group = Some(group);
