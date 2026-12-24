@@ -102,6 +102,8 @@ pub struct Settings {
     /// app was last quit. A set that lives on the stage should not start
     /// on the panel every night.
     pub start_on_stage: bool,
+    /// "More" was open on Play.
+    pub stage_more: bool,
     /// The simulation running as the live cloud when the app was last
     /// quit — `fluid`, `reaction` — so a set built on one comes back
     /// alive. A network stream is not remembered: its sender is another
@@ -430,9 +432,10 @@ pub fn save_ndi_output(on: bool) -> Result<()> {
     save(&s)
 }
 
-pub fn save_start_on_stage(on_stage: bool) -> Result<()> {
+pub fn save_start_on_stage(on_stage: bool, more: bool) -> Result<()> {
     let mut s = load();
     s.start_on_stage = on_stage;
+    s.stage_more = more;
     save(&s)
 }
 
@@ -734,6 +737,7 @@ mod persistence_tests {
             audio_bands: Some(bands),
             audio_auto_bpm: Some(true),
             start_on_stage: true,
+            stage_more: true,
             simulation: Some("fluid".into()),
             ..Default::default()
         };
@@ -744,7 +748,7 @@ mod persistence_tests {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.record, None);
         assert_eq!(old.audio_bands, None);
-        assert!(!old.start_on_stage);
+        assert!(!old.start_on_stage && !old.stage_more);
         assert_eq!(old.simulation, None);
         assert_eq!(RecordPrefs::default().quality, 92);
     }

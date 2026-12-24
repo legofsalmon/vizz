@@ -15,18 +15,16 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-/// Sixteen slots, laid out as two rows of eight.
+/// How many faders a new show starts with.
 ///
-/// This was eight, on the argument that a hard limit keeps every fader
-/// large. The limit was real but the number was wrong: eight does not cover
-/// one look's worth of controls, so playing meant leaving the layout to
-/// reach the ninth thing — which is the one failure this screen exists to
-/// prevent. Sixteen still fits at a size you can hit without aiming on any
-/// display wide enough to run a set from, and matches the grid above it.
+/// Eight: a row of large ones a new player can take in, and the row a
+/// controller has. It was sixteen, when the ninth thing you wanted meant
+/// leaving for another screen and losing the picture. Now every control is
+/// one key away beside the same picture, and "+" adds a fader for whatever
+/// is worth keeping under a hand, up to [`MACRO_MAX`].
 ///
-/// Growing this is safe for existing files: [`Macros::ensure_len`] pads
-/// short lists with empty slots on load.
-pub const MACRO_COUNT: usize = 16;
+/// A saved set keeps the number it was saved with.
+pub const MACRO_COUNT: usize = 8;
 
 /// Fewest faders a set can be reduced to.
 ///
@@ -55,16 +53,12 @@ pub struct Macros {
 
 impl Default for Macros {
     fn default() -> Self {
-        // A useful starting set rather than sixteen blanks: these are the
+        // A useful starting set rather than eight blanks: these are the
         // controls most worth having under a hand during a set.
         //
-        // Ordered so the first row is the one you reach for constantly —
-        // size, motion, shape, the two effects that change the whole
-        // picture — and the second row is the colour and framing you set
-        // up once and revisit. A row is a reach, so what shares a row
-        // matters as much as what is present.
+        // The things that get moved during a track, in the order of the
+        // eight faders on a controller.
         let defaults = [
-            // Row one: the things that get moved during a track.
             "/particles/size",
             "/particles/speed",
             "/particles/count",
@@ -73,15 +67,6 @@ impl Default for Macros {
             "/fx/trail",
             "/fx/glow",
             "/fx/mirror",
-            // Row two: colour and framing.
-            "/particles/hue",
-            "/particles/saturation",
-            "/particles/brightness",
-            "/color/palette",
-            "/color/spread",
-            "/shape/twist",
-            "/fx/zoom",
-            "/particles/spread",
         ];
         Self {
             slots: defaults.iter().map(|s| Some((*s).to_string())).collect(),

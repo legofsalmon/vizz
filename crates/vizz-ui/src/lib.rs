@@ -411,6 +411,8 @@ pub struct Gui {
     /// The performance layout was just entered or left, so the app can
     /// remember which screen to open on. Taken by the app.
     pub face_changed: bool,
+    /// "More" is open on Play.
+    pub stage_more: bool,
     /// T was pressed: one tap of the tempo. Taken by the app, which
     /// raises /tempo/tap exactly as a note would.
     pub tap_key: bool,
@@ -489,6 +491,7 @@ impl Gui {
             send_open: false,
             welcome_dismissed: false,
             face_changed: false,
+            stage_more: false,
             tap_key: false,
             punch_held: [None; 5],
             pointer: PointerWatch::default(),
@@ -1097,7 +1100,7 @@ impl Gui {
             self.crash_prompt = None;
             self.crash_answer = Some(answer);
         }
-        if self.performance || !self.visible {
+        if !self.performance && !self.visible {
             desk::no_picture(&self.ctx);
         }
         drop_hint(&self.ctx);
@@ -1220,6 +1223,7 @@ impl Gui {
             decks: &state.decks,
             active_deck: state.active_deck,
             follow_columns: state.follow_columns,
+            more: self.stage_more,
         };
         let mut perf = performance::draw(&self.ctx, registry, &perf_state, &mut self.macros);
         // The armed-learn banner rides both screens; see the panel path.
@@ -1229,6 +1233,10 @@ impl Gui {
             perf.set_learn_target = Some(None);
         }
         self.send_open |= perf.open_send;
+        if let Some(more) = perf.more {
+            self.stage_more = more;
+            self.face_changed = true;
+        }
         if perf.exit {
             self.performance = false;
             self.face_changed = true;

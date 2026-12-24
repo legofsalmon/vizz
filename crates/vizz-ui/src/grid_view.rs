@@ -40,7 +40,7 @@ fn pad_size_for(cols: usize, available: f32) -> egui::Vec2 {
 /// you have to read twice is a grid you fire the wrong pad from.
 const NAME_LEGIBLE: f32 = 58.0;
 
-/// Sixteen across, or eight across twice.
+/// Sixteen across, or eight across twice, or a square of four.
 ///
 /// A single row is better when it fits: sixteen pads in one line is one
 /// saccade, and the slot numbers run left to right the way they do on a
@@ -51,12 +51,17 @@ const NAME_LEGIBLE: f32 = 58.0;
 fn columns(available: f32) -> usize {
     if pad_size_for(SLOTS, available).x >= NAME_LEGIBLE {
         SLOTS
-    } else {
+    } else if pad_size_for(SLOTS / 2, available).x >= NAME_LEGIBLE {
         SLOTS / 2
+    } else {
+        SLOTS / 4
     }
 }
 
 const GAP: f32 = 4.0;
+
+/// Under this the buttons and the settings do not share a line.
+const SIDE_BY_SIDE: f32 = 900.0;
 
 const FILLED: Color32 = vizz_design::surface::SLOT;
 
@@ -309,11 +314,16 @@ pub fn draw_with(ui: &mut egui::Ui, view: &GridView, state: &mut GridState) -> G
     // they were not was worth two rows of a screen whose scarcest
     // resource is height. Side by side with a rule between them, the
     // grouping survives and the picture above gets the difference.
-    ui.horizontal(|ui| {
+    if view.width.unwrap_or_else(|| ui.available_width()) >= SIDE_BY_SIDE {
+        ui.horizontal(|ui| {
+            modes(ui, view, state, &mut actions);
+            ui.separator();
+            controls(ui, view, &mut actions);
+        });
+    } else {
         modes(ui, view, state, &mut actions);
-        ui.separator();
         controls(ui, view, &mut actions);
-    });
+    }
     if let Some((slot, text)) = state.editing.clone() {
         rename_row(ui, slot, text, state, &mut actions);
     }
@@ -803,7 +813,7 @@ fn controls(ui: &mut egui::Ui, view: &GridView, actions: &mut GridActions) {
     // does a scene change happen" — and stacking them over three rows both
     // wasted the height the faders need and made each one look like an
     // unrelated setting.
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new("blend").size(13.0).color(LABEL));
         let mut duration = view.duration;
         let slider = vizz_design::controls::Slider::new(&mut duration, 0.0..=30.0)
@@ -832,7 +842,7 @@ fn controls(ui: &mut egui::Ui, view: &GridView, actions: &mut GridActions) {
             }
         }
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         autopilot_toggle(ui, view, actions);
         let mut bars = view.bars;
         let slider = vizz_design::controls::Slider::new(&mut bars, 0.25..=16.0)
@@ -886,7 +896,7 @@ fn controls(ui: &mut egui::Ui, view: &GridView, actions: &mut GridActions) {
 /// never confusable no matter how slow the rate. It also names the pad it
 /// is about to move to, because during a set the question is not only
 /// whether something is coming but what.
-fn autopilot_toggle(ui: &mut egui::Ui, view: &GridView, actions: &mut GridActions) {
+pub(crate) fn autopilot_toggle(ui: &mut egui::Ui, view: &GridView, actions: &mut GridActions) {
     let label = if view.autopilot { "AUTO" } else { "auto" };
     let name = view
         .upcoming
