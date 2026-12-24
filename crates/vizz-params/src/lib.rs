@@ -14,6 +14,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod needs;
+pub use needs::{Fact, Need, When};
+
 /// Stable index of a parameter within its registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParamId(usize);
@@ -97,6 +100,10 @@ pub struct ParamDef {
     /// Implies [`ParamDef::listed`] is false. One flag rather than a
     /// second list, for the reason [`ParamDef::transport`] gives.
     pub driven: bool,
+    /// What has to be true before this does anything, in the order to say
+    /// it. Empty for a control that always works, and until
+    /// [`ParamRegistryBuilder::fill_needs`] runs.
+    pub needs: Vec<Need>,
 }
 
 impl ParamDef {
@@ -119,6 +126,7 @@ impl ParamDef {
             gesture: false,
             listed: true,
             driven: false,
+            needs: Vec::new(),
         }
     }
 
@@ -224,6 +232,26 @@ impl ParamRegistryBuilder {
         }
     }
 
+    /// Give every parameter its needs, looked up by address. Called once,
+    /// after the last `add`, for the reason [`Self::fill_help`] gives.
+    ///
+    /// Panics on a need that names a parameter nobody registered: the
+    /// table is app code, and a condition that can never be read would
+    /// leave a control marked as doing nothing for good.
+    pub fn fill_needs(&mut self, needs_for: impl Fn(&str) -> Vec<Need<String>>) {
+        let ids: HashMap<String, ParamId> =
+            self.defs.iter().enumerate().map(|(i, d)| (d.addr.clone(), ParamId(i))).collect();
+        for def in &mut self.defs {
+            let resolve = |addr: String| {
+                *ids.get(&addr)
+                    .unwrap_or_else(|| panic!("{} needs {addr}, which does not exist", def.addr))
+            };
+            let needs = needs_for(&def.addr);
+            def.needs =
+                needs.into_iter().map(|n| Need::new(n.when.map(&resolve), n.why)).collect();
+        }
+    }
+
     pub fn build(self) -> ParamRegistry {
         let by_addr = self
             .defs
@@ -277,6 +305,32 @@ impl ParamRegistry {
     /// registering a parameter is all it takes to get a control for it.
     pub fn iter(&self) -> impl Iterator<Item = (ParamId, &ParamDef)> {
         self.defs.iter().enumerate().map(|(i, d)| (ParamId(i), d))
+    }
+
+    /// The first thing stopping `id` from changing the picture, or `None`
+    /// when it can. `value` says where each parameter is, so the caller
+    /// chooses between the faders and the modulated values the renderer
+    /// has; `fact` answers what the parameters cannot.
+    pub fn unmet(
+        &self,
+        id: ParamId,
+        value: impl Fn(ParamId) -> f32,
+        fact: impl Fn(Fact) -> bool,
+    ) -> Option<&Need> {
+        self.defs[id.0].needs.iter().find(|n| !n.when.holds(&|p: &ParamId| value(*p), &fact))
+    }
+
+    /// Every parameter that `id` depends on, each once.
+    pub fn depends_on(&self, id: ParamId) -> Vec<ParamId> {
+        let mut found = Vec::new();
+        for need in &self.defs[id.0].needs {
+            need.when.each_param(&mut |p| {
+                if !found.contains(p) {
+                    found.push(*p);
+                }
+            });
+        }
+        found
     }
 
     /// Set a target value (clamped to range).
@@ -544,5 +598,58 @@ mod tests {
         let v = reg.target(id);
         // Whatever write won, the value must be a valid in-range f32.
         assert!((0.0..=10.0).contains(&v), "got {v}");
+    }
+
+    #[test]
+    fn needs_say_what_is_stopping_a_control() {
+        let mut b = ParamRegistry::builder();
+        let pen = b.add(ParamDef::new("/pen", 0.0, 3.0, 0.0));
+        let weight = b.add(ParamDef::new("/pen/weight", 0.0, 1.0, 0.5));
+        let sheen = b.add(ParamDef::new("/sheen", -1.0, 1.0, 0.0));
+        b.fill_needs(|addr| {
+            let pen = || "/pen".to_string();
+            match addr {
+                "/pen/weight" => vec![Need::new(When::AtLeast(pen(), 0.5), "The pen is off")],
+                "/sheen" => vec![
+                    Need::new(When::Not(Box::new(When::Step(pen(), &[2]))), "Hatching has no sheen"),
+                    Need::new(
+                        When::Any(vec![
+                            When::Outside(Fact::FacingForm),
+                            When::All(vec![
+                                When::Above(pen(), 0.0),
+                                When::Away("/pen/weight".into(), 0.1),
+                            ]),
+                        ]),
+                        "Nothing to shine",
+                    ),
+                ],
+                _ => vec![],
+            }
+        });
+        let reg = b.build();
+        let why = |id, facing: bool| {
+            reg.unmet(id, |p| reg.target(p), |f| f == Fact::FacingForm && facing).map(|n| n.why)
+        };
+
+        assert_eq!(why(pen, false), None, "a control with no needs always works");
+        assert_eq!(why(weight, false), Some("The pen is off"));
+        assert_eq!(why(sheen, false), Some("Nothing to shine"));
+        assert_eq!(why(sheen, true), None, "an outside fact can meet a need");
+        reg.set(pen, 1.0);
+        assert_eq!(why(weight, false), None);
+        assert_eq!(why(sheen, false), None);
+        reg.set(pen, 2.0);
+        assert_eq!(why(sheen, true), Some("Hatching has no sheen"));
+
+        assert_eq!(reg.depends_on(sheen), vec![pen, weight], "each once, in the order they are read");
+        assert!(reg.depends_on(pen).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "/a needs /nowhere")]
+    fn a_need_must_name_a_real_parameter() {
+        let mut b = ParamRegistry::builder();
+        b.add(ParamDef::new("/a", 0.0, 1.0, 0.0));
+        b.fill_needs(|_| vec![Need::new(When::Above("/nowhere".into(), 0.0), "never")]);
     }
 }
