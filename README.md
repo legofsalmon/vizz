@@ -1069,22 +1069,41 @@ distance, and it shrinks and drifts toward the vanishing point as it goes.
 Reaching for a control mid-set must not teleport the thing the audience is
 looking at.
 
+## Build
+
+**The picture has its own place**, large and whole. The looks sit under it as
+pictures, and the controls of the look on screen are beside it, so nothing
+covers what you are changing. In a window under 820 points wide the picture
+goes on top and the controls underneath. **Tab** clears everything away and
+leaves the picture.
+
+**Build and Play** are the two screens, and the switch between them is at the
+start of the top line on both. `P` does the same.
+
+**Press a look's picture to open it.** Every look vizz comes with has one from
+the first launch. The field above the row saves what is on screen as a new
+look, or replaces the one you name. Right-click a picture to rename the look,
+delete it, take a new picture, put it on a scene pad or give it a MIDI button.
+
+**Controls** are what the look is made of. **Setup**, the other tab, is this
+machine and what is plugged into it: outputs, recording, video in, audio, MIDI,
+modulation, health, licence and help. Clouds are with Shape, and palettes and
+the background with Colour.
+
 ## The control panel
 
 Everything the panel shows is generated from the parameter table, so
 registering a parameter gives it a control automatically and the GUI can
 never drift out of sync with the OSC surface.
 
-**One status line stays visible**: frame rate, an indicator per output,
-audio input, tempo, and tap. Everything behind it — health detail, output
-detail, MIDI devices, the band editors, the LFO editors — folds away,
-because it is setup rather than performance. Before that split the status
-blocks filled the panel and left the parameter list three rows tall.
+**One line stays visible along the top**: the switch, undo and redo, the look
+that is open and how far you have moved it, then frame rate, an indicator per
+output, audio input, tempo, and tap.
 
 **The controls run in the order a look is made**, in seven stages: Shape,
 Drawn as, Colour, Light, Camera, Pattern, Finish. Each says in a few words
 what it decides and keeps its main controls on show; the rest fold under one
-heading each, and a fold never holds another. Play comes last, with the
+heading each, and a fold never holds another. Live comes last, with the
 master and the punches. The row of names at the top goes straight to a stage.
 
 **A fold in use is lit and says so**: `Lamps · 3 set · 1 ~` has three controls
@@ -1130,12 +1149,12 @@ the stages, because when you have typed a name you already know what you want.
 1 – 9, 0   fire preset slot 1–10
 Space      flash — white out while held; shift latches
 S B F I    strobe, black, freeze, invert while held; shift latches
-Tab        show or hide the control panel
+Tab        clear everything but the picture, and bring it back
 G          modulation canvas
-P          performance layout
-V          watch the output — the controls stand aside (performance layout)
+P          Build or Play
+V          watch the output — the controls stand aside (Play)
 T          tap the tempo — three taps set it
-/          filter the parameter list
+/          find a control
 Ctrl/⌘ Z   undo your last change; with shift, or Ctrl Y, redo it
 ?          the shortcut list, on screen
 F11        fullscreen on the window's monitor
@@ -1154,8 +1173,8 @@ nobody uses. The number keys write `/preset/recall` exactly as OSC or MIDI
 would, so there is one recall path rather than a second that can drift.
 
 **Undo takes back your own changes**, one press for each thing you did: a
-drag, a pressed button, a look opened by mistake. The buttons at the top of
-the list say what they will undo, and `Ctrl/⌘ Z` does the same on any screen.
+drag, a pressed button, a look opened by mistake. The buttons in the top
+line say what they will undo, and `Ctrl/⌘ Z` does the same on any screen.
 It never takes back what a controller, a scene or another machine did, and if
 one of those has moved a control since, that control is left where they put it.
 Tempo and transport, modulation, MIDI bindings and saved files are not part of
@@ -1220,13 +1239,13 @@ Pictures are taken without being asked for:
 - **on save** — what is on screen is the thing being saved, so it is
   photographed on the next frame;
 - **the first time a look is fired** — a second or so after, so the morph
-  has finished. That is what gives the built-ins, and every look saved
-  before this existed, a tile worth looking at with no migration.
+  has finished. That is what gives every look saved before this existed a
+  tile worth looking at with no migration. The looks vizz comes with already
+  have one, in `crates/vizz-mod/src/looks.pack`.
 
 A look that has a picture keeps it; recalling it again does not replace
 it. **update picture** on a tile's right-click menu takes a new one from
-whatever is on the output now — the same item is on the panel's preset
-list. Deleting a preset deletes its picture with it.
+whatever is on the output now — on Build or on Play. Deleting a preset deletes its picture with it.
 
 They are a cache, not part of the preset: throw the `thumbs` folder away
 and the app carries on, filling it back in as you play.
@@ -1318,8 +1337,7 @@ OSC and MIDI learn. All of them are excluded from presets, and so is
 `/scene/fire`: a scene cell *is* a captured preset, so a cell holding the
 fire control would fire itself the moment it arrived, forever.
 
-The grid is drawn four by four in the control panel and sixteen across on
-the performance layout, which has the width for the shape it wants. It is
+The grid is drawn sixteen across in Play. It is
 saved to `grid.json` inside the open show, beside its presets, with the
 gravity layer's own grid in `gravity-grid.json` next to it.
 
@@ -1492,8 +1510,7 @@ left behind.
 /sun/level          a directional key, for clouds that know which way they face
 ```
 
-The controls are in the panel under **STAGE ▸ light** and **STAGE ▸ sun**,
-beside the camera. (In 0.23.0 they were not: nothing placed them in the
+The controls are in the panel's **Light** stage. (In 0.23.0 they were not: nothing placed them in the
 panel's section table, so they landed at the bottom of the parameter list
 under a developer's to-do. They worked and nobody could find them. A test
 now fails if any parameter group has no section.)
@@ -2212,10 +2229,10 @@ shows for Richie Hawtin.
 Buffers are `Rgba16Float`: trails accumulate past 1.0, and 8-bit would
 band and clip before the tone-map could roll it off.
 
-## Control panel
+## How the panel is built
 
-The preview window carries an egui panel (press **Tab** to toggle, or
-start with `--no-gui`) showing:
+The window carries an egui panel (press **Tab** to toggle, or start with
+`--no-gui`) showing:
 
 - **Health at a glance** — fps and average frame time, coloured by whether
   the 60 fps budget is being held, over a frame-time sparkline with the
@@ -2238,8 +2255,11 @@ command encoder — no added synchronisation point.
 To review the layout without a display (or in CI):
 
 ```sh
-cargo run -p vizz-ui --example render_panel -- panel.png
+cargo run -p vizz-ui --example render_panel -- panel.png 1440 900 picture=frame.png
 ```
+
+`picture=` puts a rendered frame (`vizz --headless --dump frame.png`) where the
+output goes.
 
 ## MIDI control
 

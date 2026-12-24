@@ -13,7 +13,9 @@
 //! costs nothing but the next look at each preset.
 
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// The widest a thumbnail is stored. Enough to read a composition at the
 /// size a button draws it, and small enough that a library of two hundred
@@ -43,7 +45,7 @@ pub fn path_for(name: &str) -> PathBuf {
 }
 
 pub fn exists(name: &str) -> bool {
-    path_for(name).exists()
+    path_for(name).exists() || shipped(name).is_some()
 }
 
 /// Write `thumb` as the picture of `name`.
@@ -84,21 +86,61 @@ pub fn save(name: &str, thumb: &Thumb) -> Result<()> {
 /// unreadable case is logged so it is still discoverable.
 pub fn read(name: &str) -> Option<Thumb> {
     let path = path_for(name);
-    let bytes = std::fs::read(&path).ok()?;
+    let Ok(bytes) = std::fs::read(&path) else {
+        return shipped(name).and_then(|b| image::load_from_memory(b).ok()).map(decoded);
+    };
     match image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) {
-        Ok(img) => {
-            let rgba = img.to_rgba8();
-            Some(Thumb {
-                width: rgba.width(),
-                height: rgba.height(),
-                rgba: rgba.into_raw(),
-            })
-        }
+        Ok(img) => Some(decoded(img)),
         Err(e) => {
             log::warn!("thumbnail {} could not be read: {e}", path.display());
             None
         }
     }
+}
+
+fn decoded(img: image::DynamicImage) -> Thumb {
+    let rgba = img.to_rgba8();
+    Thumb { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
+}
+
+/// Pictures of the looks vizz comes with, so that a first launch offers
+/// pictures to choose from and not a wall of names. One taken on this
+/// machine wins over the one here.
+///
+/// Made by `photograph_the_looks_vizz_comes_with` in `vizz-app`. The file
+/// is a run of names and images, each led by its length.
+const SHIPPED: &[u8] = include_bytes!("looks.pack");
+
+fn shipped(name: &str) -> Option<&'static [u8]> {
+    static INDEX: OnceLock<HashMap<String, &'static [u8]>> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        unpack(SHIPPED).into_iter().map(|(n, b)| (crate::library::sanitize(n), b)).collect()
+    });
+    index.get(&crate::library::sanitize(name)).copied()
+}
+
+/// Names and images, packed into one file.
+pub fn pack(pictures: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for part in pictures.iter().flat_map(|(n, b)| [n.as_bytes(), b]) {
+        out.extend((part.len() as u32).to_le_bytes());
+        out.extend(part);
+    }
+    out
+}
+
+fn unpack(mut from: &[u8]) -> Vec<(&str, &[u8])> {
+    fn part<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let (len, rest) = from.split_first_chunk::<4>()?;
+        let (part, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+        *from = rest;
+        Some(part)
+    }
+    let mut out = Vec::new();
+    while let (Some(name), Some(image)) = (part(&mut from), part(&mut from)) {
+        out.extend(std::str::from_utf8(name).ok().map(|n| (n, image)));
+    }
+    out
 }
 
 /// Forget the picture of `name`. Silent when there is not one.
@@ -195,6 +237,31 @@ pub fn from_bgra(bytes: &[u8], width: u32, height: u32, stride: u32) -> Option<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh install offers every look it lists by picture, and none of
+    /// the pictures is of a look that has gone.
+    #[test]
+    fn the_looks_vizz_comes_with_have_pictures() {
+        let listed: Vec<String> = crate::preset::BUILTINS
+            .iter()
+            .map(|b| b.name.to_string())
+            .chain(crate::sets::electronic().presets.into_iter().map(|(n, _)| n))
+            .collect();
+        let again = "run photograph_the_looks_vizz_comes_with in vizz-app";
+        for name in &listed {
+            let bytes = shipped(name).unwrap_or_else(|| panic!("no picture of {name}: {again}"));
+            let thumb = image::load_from_memory(bytes).map(decoded).expect("a picture");
+            assert_eq!((thumb.width, thumb.height), (2 * MAX_W, 2 * MAX_H));
+        }
+        assert_eq!(unpack(SHIPPED).len(), listed.len(), "{again}");
+    }
+
+    #[test]
+    fn a_cut_short_pack_gives_what_it_has() {
+        let packed = pack(&[("a".into(), vec![1, 2]), ("b".into(), vec![3])]);
+        assert_eq!(unpack(&packed), [("a", &[1u8, 2][..]), ("b", &[3][..])]);
+        assert_eq!(unpack(&packed[..packed.len() - 1]).len(), 1);
+    }
 
     /// A BGRA buffer of `width` x `height` with alignment padding, whose
     /// left half is one colour and right half another.

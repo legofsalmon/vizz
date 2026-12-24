@@ -477,3 +477,78 @@ fn every_control_changes_some_picture() {
     let left: Vec<_> = left.iter().map(|id| &reg.defs()[id.index()].addr).collect();
     assert!(left.is_empty(), "never changed any picture: {left:?}");
 }
+
+/// Not a check: makes `vizz-mod/src/looks.pack`, the pictures a first
+/// launch shows on the tiles. Run it when a look that ships is added or
+/// changed:
+///
+/// `cargo test -p vizz-app --release -- --ignored photograph_the_looks`
+#[test]
+#[ignore = "writes the pictures the looks ship with"]
+fn photograph_the_looks_vizz_comes_with() {
+    use image::ImageEncoder;
+    // Drawn larger than kept, as the app does, so a fine point is a fine
+    // point and not a pixel.
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let (w, h) = (2 * vizz_mod::thumb::MAX_W, 2 * vizz_mod::thumb::MAX_H);
+    let Some(mut rig) = Rig::new() else { return };
+    rig.output = OutputTarget::new(&rig.ctx.device, W, H);
+    let builtins = vizz_mod::preset::BUILTINS.iter().map(|b| b.name.to_string());
+    let set = vizz_mod::sets::electronic().presets;
+    let mut pictures = Vec::new();
+    for name in builtins.chain(set.iter().map(|(n, _)| n.clone())) {
+        let params = Arc::new(AppParams::build());
+        let preset = set
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, p)| p.clone())
+            .or_else(|| vizz_mod::preset::by_name(&name))
+            .expect("a look");
+        preset.apply(&params.registry);
+        let mut engine = FrameEngine::new(
+            Arc::clone(&params),
+            vizz_audio::AudioEngine::start(Some("\0none")),
+        );
+        engine.modulation = vizz_mod::ModEngine::with_defaults();
+        engine.cut();
+        let mut post = PostChain::new(&rig.ctx, W, H, OUTPUT_FORMAT);
+        // Three seconds, which is what trails take to fill.
+        for _ in 0..90 {
+            let inputs = engine.begin_frame(rig.output.aspect(), Some(Duration::from_millis(33)));
+            let mut encoder = rig.ctx.device.create_command_encoder(&Default::default());
+            draw::frame(
+                &rig.ctx,
+                &mut encoder,
+                draw::Passes {
+                    room: &rig.room,
+                    vector: &rig.vector,
+                    vector_print: &rig.vector_print,
+                },
+                &mut rig.scene,
+                &mut post,
+                &rig.output,
+                inputs,
+            );
+            rig.ctx.queue.submit([encoder.finish()]);
+            rig.ctx.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        }
+        let bgra =
+            crate::headless::read_pixels(&rig.ctx, &rig.output.texture, W, H).expect("readback");
+        let rgb: Vec<u8> = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
+        let full = image::RgbImage::from_raw(W, H, rgb).expect("a frame");
+        let small = image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle);
+        let rgb8 = image::ExtendedColorType::Rgb8;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .write_image(&small, w, h, rgb8)
+            .expect("a jpeg");
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(&small, w, h, rgb8).expect("a png");
+        let kept = if png.len() <= jpeg.len() { png } else { jpeg };
+        eprintln!("{name}: {} bytes", kept.len());
+        pictures.push((name, kept));
+    }
+    let to = concat!(env!("CARGO_MANIFEST_DIR"), "/../vizz-mod/src/looks.pack");
+    std::fs::write(to, vizz_mod::thumb::pack(&pictures)).expect("writing the pictures");
+}

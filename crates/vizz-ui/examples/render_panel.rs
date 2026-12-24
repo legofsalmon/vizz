@@ -337,7 +337,7 @@ fn main() {
         history.push(ms);
     }
 
-    let state = PanelState {
+    let mut state = PanelState {
         project: "Show 1".into(),
         local_address: Some("192.168.1.42".into()),
         takes_root: None,
@@ -346,7 +346,7 @@ fn main() {
         active_deck: 0,
         follow_columns: None,
         recording: None,
-        preset_current: Some(2),
+        preset_current: Some(6),
         update_available: Some("0.2.0".into()),
         // Shown installable, because that is what the banner looks like
         // on the machine most people run: a signed bundle in
@@ -394,6 +394,7 @@ fn main() {
         modulated: Vec::new(),
         facts: Vec::new(),
         edits: Default::default(),
+        picture: None,
         output: Default::default(),
         palettes: vec![
             "one hue".into(),
@@ -420,11 +421,17 @@ fn main() {
         gravity_grid: None,
         expand_sections: expand,
         thumb_revision: 0,
-        presets: vec![
-            PresetEntry { name: "Slow bloom".into(), builtin: true, about: None , source: None},
-            PresetEntry { name: "Butterfly".into(), builtin: true, about: None , source: None},
-            PresetEntry { name: "Warehouse 2".into(), builtin: false, about: None , source: None},
-        ],
+        presets: vizz_mod::preset::BUILTINS
+            .iter()
+            .map(|b| (b.name, true, "built in"))
+            .chain([("Warehouse 2", false, "torso-scan")])
+            .map(|(name, builtin, source)| PresetEntry {
+                name: name.into(),
+                builtin,
+                about: None,
+                source: Some(source.into()),
+            })
+            .collect(),
         bar_phase: 0.05,
     };
 
@@ -474,6 +481,14 @@ fn main() {
     }
     let ctx = egui::Context::default();
     vizz_design::look::apply(&ctx);
+    // `picture=frame.png` puts a rendered frame where the output goes.
+    let frame = std::env::args().find_map(|a| a.strip_prefix("picture=").map(str::to_string)).map(|p| {
+        let img = image::open(&p).expect("reading the picture").to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &img);
+        ctx.load_texture("picture", pixels, egui::TextureOptions::LINEAR)
+    });
+    state.picture = frame.as_ref().map(|t| (t.id(), t.aspect_ratio()));
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),
@@ -513,7 +528,7 @@ fn main() {
         // pass would be smoothed into an animation and the last frame
         // would catch it mid-glide.
         if scroll > 0.0 && i == 8 {
-            let over = egui::pos2(w as f32 * 0.5, h as f32 * 0.75);
+            let over = egui::pos2(w as f32 - 60.0, h as f32 * 0.75);
             input.events.push(egui::Event::PointerMoved(over));
             input.events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,

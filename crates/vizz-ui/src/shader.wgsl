@@ -62,3 +62,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     return out_gamma;
 }
+
+fn gamma_from_linear_rgb(linear: vec3<f32>) -> vec3<f32> {
+    let cutoff = linear < vec3<f32>(0.0031308);
+    let lower = linear * vec3<f32>(12.92);
+    let higher = vec3<f32>(1.055) * pow(max(linear, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(higher, lower, cutoff);
+}
+
+// The master output. Unlike an atlas it is sampled as linear light, which
+// is what an sRGB target wants to be handed, and it is a picture rather
+// than a cut-out: its alpha is for whoever layers it, not for the panel
+// behind it here.
+@fragment
+fn fs_picture(in: VsOut) -> @location(0) vec4<f32> {
+    let light = textureSample(t_atlas, s_atlas, in.uv).rgb;
+    if u.srgb_target == 1u {
+        return vec4<f32>(light, 1.0);
+    }
+    return vec4<f32>(gamma_from_linear_rgb(light), 1.0);
+}

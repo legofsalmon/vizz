@@ -49,6 +49,9 @@ pub struct Notices {
     latest: Option<String>,
 }
 
+/// How wide a notice may be before its words wrap.
+const ROW_W: f32 = 520.0;
+
 impl Notices {
     /// Confirmation of something that worked ("saved 'warehouse 2am'").
     pub fn info(&mut self, text: impl Into<String>) {
@@ -117,11 +120,14 @@ impl Notices {
         let mode = vizz_design::motion::mode();
         let mut arriving = false;
         let mut dismissed: Option<usize> = None;
-        egui::Area::new(egui::Id::new("notices"))
-            .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
+        let area = egui::Area::new(egui::Id::new("notices"));
+        // Over the picture where it has a place. In the performance
+        // layout, under its top line: the way back to Build is there.
+        let down = if crate::desk::has_picture(ctx) { 12.0 } else { 64.0 };
+        crate::desk::over_picture(area, ctx, egui::Align2::RIGHT_TOP, [-12.0, down])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.set_max_width(360.0);
+                ui.set_max_width(ROW_W.min(ctx.content_rect().width() - 24.0));
                 for (i, n) in self.items.iter().enumerate() {
                     // A large thing from an edge: most of the way at once,
                     // then a settle, on the slow duration.
@@ -159,7 +165,15 @@ impl Notices {
                         .corner_radius(vizz_design::radius::SHEET)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&n.text).size(13.0).color(ink));
+                                // Wrapped, with room kept for the ×: a
+                                // row does not wrap by itself, and in a
+                                // narrow window the reason ran off the
+                                // side it was read from.
+                                let words = egui::RichText::new(&n.text).size(13.0).color(ink);
+                                ui.scope(|ui| {
+                                    ui.set_max_width(ui.available_width() - 20.0);
+                                    ui.add(egui::Label::new(words).wrap());
+                                });
                                 // The dismiss, said: a row that only
                                 // *could* be clicked away advertised
                                 // nothing, and read as something to wait

@@ -309,7 +309,8 @@ const STAGES: &[StageSpec] = &[
         ],
     },
     StageSpec {
-        title: "Play",
+        // Not "Play": that is the other view, one press away.
+        title: "Live",
         job: "for the show, not the look",
         main: &[
             c("/master/dim", "Master", "The whole output, up or down."),
@@ -566,7 +567,7 @@ mod tests {
         let order: Vec<_> = titles().collect();
         assert_eq!(
             order,
-            ["Shape", "Drawn as", "Colour", "Light", "Camera", "Pattern", "Finish", "Play"]
+            ["Shape", "Drawn as", "Colour", "Light", "Camera", "Pattern", "Finish", "Live"]
         );
     }
 
