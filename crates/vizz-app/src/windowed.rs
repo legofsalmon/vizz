@@ -462,6 +462,29 @@ const DEFAULT_WINDOW: [u32; 2] = [1440, 900];
 /// sweep down to it, and the desk keeps its faders and its master there.
 const MIN_WINDOW: [u32; 2] = [1024, 640];
 
+/// What the parameters cannot say about this frame, for the panel to
+/// explain a quiet control by.
+fn facts(
+    p: &AppParams,
+    engine: &FrameEngine,
+    scene: &vizz_render::particles::ParticleScene,
+    live: bool,
+) -> Vec<vizz_params::Fact> {
+    let at = |id| engine.snapshot.get(id);
+    // The clouds are the last form, and a morph leans into them from
+    // the one before.
+    let faces = |id| scene.faces(at(id).round().max(0.0) as usize);
+    let facing = at(p.shape) > crate::params::SHAPE_CLOUD_PAIR - 2.0
+        && (faces(p.cloud_a) || (at(p.cloud_morph) > 0.0 && faces(p.cloud_b)));
+    [
+        live.then_some(vizz_params::Fact::LivePicture),
+        facing.then_some(vizz_params::Fact::FacingForm),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 impl App {
     /// How big to open the window.
     ///
@@ -2053,6 +2076,12 @@ impl App {
                     .iter()
                     .map(|(id, _)| self.engine.snapshot.get(id))
                     .collect(),
+                facts: facts(
+                    &self.params,
+                    &self.engine,
+                    &state.scene,
+                    self.video.as_ref().is_some_and(|v| v.connected()),
+                ),
                 presets: preset_entries(&self.library),
                 thumb_revision: self.thumbs.revision,
             preset_current: self.engine.current_preset(),
@@ -2659,6 +2688,7 @@ impl App {
 
         let elapsed = frame_start.elapsed();
         state.gui.push_frame_time(elapsed.as_secs_f32() * 1e3);
+        state.gui.tick(&self.params.registry);
         self.engine.end_ui(ui_time);
         if let Some(snap) = self.engine.end_frame(elapsed) {
             log::info!("{}", snap.log_line());

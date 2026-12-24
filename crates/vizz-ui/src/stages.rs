@@ -480,6 +480,15 @@ pub enum DrawnAs {
 impl DrawnAs {
     pub const ALL: [DrawnAs; 3] = [DrawnAs::Light, DrawnAs::Solid, DrawnAs::Paint];
 
+    /// The switches the choice sets, any of which can decide it.
+    pub const SWITCHES: [&str; 5] = [
+        "/particles/surface",
+        "/particles/splat",
+        "/particles/solid",
+        "/particles/ink",
+        "/particles/liquid",
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             DrawnAs::Light => "light",

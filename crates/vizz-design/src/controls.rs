@@ -340,6 +340,7 @@ pub struct Slider<'a> {
     decimals: Option<usize>,
     show_value: bool,
     formatter: Option<Formatter<'a>>,
+    inactive: bool,
 }
 
 impl<'a> Slider<'a> {
@@ -363,6 +364,7 @@ impl<'a> Slider<'a> {
             decimals: None,
             show_value: true,
             formatter: None,
+            inactive: false,
         }
     }
 
@@ -398,6 +400,14 @@ impl<'a> Slider<'a> {
         f: impl 'a + Fn(f64, std::ops::RangeInclusive<usize>) -> String,
     ) -> Self {
         self.formatter = Some(Box::new(f));
+        self
+    }
+
+    /// The shared *inactive* state: it can be set, and will do nothing
+    /// until something else is up. The value goes quiet; the control does
+    /// not grey, because setting it now is how a person gets ready.
+    pub fn inactive(mut self, inactive: bool) -> Self {
+        self.inactive = inactive;
         self
     }
 
@@ -452,7 +462,7 @@ impl Widget for Slider<'_> {
                 })
                 .inner;
             let value = (self.get_set)(None);
-            paint_track(ui, &rail, value, &range);
+            paint_track(ui, &rail, value, &range, self.inactive);
 
             if self.show_value {
                 let mut drag = egui::DragValue::from_get_set(&mut self.get_set)
@@ -501,7 +511,13 @@ impl IntegerIf for egui::Slider<'_> {
 }
 
 /// Draws the slider over egui's invisible one.
-fn paint_track(ui: &Ui, rail: &Response, value: f64, range: &std::ops::RangeInclusive<f64>) {
+fn paint_track(
+    ui: &Ui,
+    rail: &Response,
+    value: f64,
+    range: &std::ops::RangeInclusive<f64>,
+    inactive: bool,
+) {
     if !ui.is_rect_visible(rail.rect) {
         return;
     }
@@ -523,6 +539,8 @@ fn paint_track(ui: &Ui, rail: &Response, value: f64, range: &std::ops::RangeIncl
 
     let (active, rest) = if !t.enabled {
         (paint::DISABLED, paint::EDGE_OFF)
+    } else if inactive {
+        (ink::SECONDARY, paint::EDGE)
     } else if t.hovered || pressed {
         (paint::ACCENT_HOVER, paint::EDGE)
     } else {

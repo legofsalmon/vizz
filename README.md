@@ -1095,6 +1095,18 @@ starts open, and one it does not costs a single line.
 is called Form and `/light/2/tint` is Lamp 2's Gel; hover a name for what it
 does and the address to send. Nothing in the OSC surface moved.
 
+**A control that does nothing says why.** Its value goes grey, and a line
+above it gives the reason and the press that puts it right: `This lamp is off`
+with `Turn it on` beside it. It can still be set, so a lamp's colour can be
+ready before the lamp is up. Hover the press for what it will change.
+
+**Press a name to see what it is tied to.** It lists what the control depends
+on and what it affects, each a press away, and outlines them in the list; a
+closed fold holding one says `linked`. **Show me** moves the control through
+its range and puts it back, in three seconds. Your outputs show that too, and
+it stops at once if anything else moves the control. Which control needs which
+is `crates/vizz-app/src/needs.rs`, and the tests hold it to real pictures.
+
 **Drawn as is one choice**: light, solid or paint. Pressing one sets the
 switches underneath it and opens its own controls.
 

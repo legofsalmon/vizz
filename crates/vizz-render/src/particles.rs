@@ -638,6 +638,12 @@ impl ParticleScene {
         Ok(name)
     }
 
+    /// Whether a cloud slot knows which way its surface faces, so that a
+    /// light with a direction has something to land on.
+    pub fn faces(&self, slot: usize) -> bool {
+        self.attractors.faces(slot)
+    }
+
     /// Give a cloud slot the splats of the capture just put in it with
     /// [`Self::set_cloud`], already scaled with it (see
     /// [`crate::pointcloud::normalize_with_splats`]).
