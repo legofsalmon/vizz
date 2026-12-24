@@ -1,4 +1,5 @@
 mod devicelost;
+mod draw;
 mod engine;
 mod headless;
 mod outputs;

@@ -1647,109 +1647,19 @@ impl App {
             .ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        // The vector stack paints first when any layer is on — the whole
-        // page including the paper colour, so it takes over the clear.
-        // Skipped entirely otherwise, which keeps the no-layers frame
-        // byte-identical to one rendered before vector layers existed.
-        let mut inputs = inputs;
-        if inputs.vector_active {
-            inputs.vector.bg[3] = state.output.height as f32;
-        }
-        // Scene placement: behind the particles, inside the feedback
-        // chain. Print placement skips this and draws after post below.
-        if inputs.vector_active && !inputs.vector_print {
-            state
-                .vector
-                .render(&state.ctx, &mut encoder, &state.post.scene_view, &inputs.vector);
-        }
-        // Room next: it clears when nothing painted before it, and the
-        // particles then add on top. Skipped entirely when dark, since
-        // it is off by default and drawing invisible lines is wasted
-        // work.
-        let vector_in_scene = inputs.vector_active && !inputs.vector_print;
-        // The surface mode draws the room itself, as walls rather than
-        // lines, in the same depth-tested pass as the cloud.
-        if inputs.room_visible && !inputs.surface {
-            state.room.render(
-                &state.ctx,
-                &mut encoder,
-                &state.post.scene_view,
-                &inputs.room,
-                state.output.height,
-                inputs.background,
-                !vector_in_scene,
-            );
-        }
-        if inputs.surface {
-            state.scene.render_surface(
-                &state.ctx,
-                &mut encoder,
-                &state.post.scene_view,
-                &inputs.uniforms,
-                inputs.count,
-                !vector_in_scene,
-                inputs.background,
-                inputs.walls(),
-                inputs.solid,
-                inputs.ink,
-                inputs.liquid,
-            );
-        } else if inputs.splat {
-            state.scene.render_splats(
-                &state.ctx,
-                &mut encoder,
-                &state.post.scene_view,
-                &inputs.uniforms,
-                inputs.count,
-                !inputs.room_visible && !vector_in_scene,
-                inputs.background,
-            );
-        } else {
-            state.scene.render(
-                &state.ctx,
-                &mut encoder,
-                &state.post.scene_view,
-                &inputs.uniforms,
-                inputs.count,
-                !inputs.room_visible && !vector_in_scene,
-                inputs.background,
-            );
-        }
-        // Over either mode: lines between the nearest particles.
-        if let Some(plexus) = inputs.plexus {
-            state.scene.render_plexus(
-                &state.ctx,
-                &mut encoder,
-                &state.post.scene_view,
-                &inputs.uniforms,
-                inputs.count,
-                plexus,
-            );
-        }
-        // Last over the scene, so it hazes everything drawn before it.
-        if let Some(haze) = inputs.haze {
-            state.scene.render_haze(
-                &state.ctx,
-                &mut encoder,
-                &state.post.scene_view,
-                &inputs.uniforms,
-                inputs.count,
-                haze,
-                inputs.surface,
-            );
-        }
-        state.post.render(&state.ctx, &mut encoder, &state.output.view, &inputs.post);
-        // Print placement: the stack replaces the finished frame, drawn
-        // at the output format so no tone-map shoulder or feedback ever
-        // touches the ink. The particles and punch gestures deliberately
-        // do not reach it — layering wants scene placement.
-        if inputs.vector_active && inputs.vector_print {
-            let mut print = inputs.vector;
-            print.bg[3] = state.output.height as f32;
-            state
-                .vector_print
-                .render(&state.ctx, &mut encoder, &state.output.view, &print);
-        }
+        crate::draw::frame(
+            &state.ctx,
+            &mut encoder,
+            crate::draw::Passes {
+                room: &state.room,
+                vector: &state.vector,
+                vector_print: &state.vector_print,
+            },
+            &mut state.scene,
+            &mut state.post,
+            &state.output,
+            inputs,
+        );
         // The licence, last into the master so everything downstream of it
         // — preview, thumbnail, Syphon, NDI, recording — carries the same
         // frame. A locked session shows black behind the licence panel and
