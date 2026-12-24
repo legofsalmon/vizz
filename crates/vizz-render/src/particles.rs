@@ -114,7 +114,8 @@ pub struct Uniforms {
     pub light: [f32; 4],
     /// Direction *towards* the sun in `xyz`, its level in `w`.
     pub sun_dir: [f32; 4],
-    /// The sun's colour in `rgb`, mixed on the CPU like a lamp's.
+    /// The sun's colour in `rgb`, mixed on the CPU like a lamp's, and in
+    /// `w` how far the master is down: 0 is open, 1 is black.
     pub sun_tint: [f32; 4],
     /// How a particle is drawn: `.x` is [`Stroke`] as a number, `.y` the
     /// stroke length 0..1, `.z` segments per stroke, all for the glowing

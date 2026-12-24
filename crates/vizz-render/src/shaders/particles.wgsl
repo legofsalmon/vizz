@@ -954,6 +954,12 @@ fn apply_gravity(p: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+/// The master fader, 1 open and 0 black. Almost everything arrives already
+/// dimmed; this is for what lights itself, such as an ink drawing's paper.
+fn master() -> f32 {
+    return 1.0 - u.sun_tint.w;
+}
+
 /// How much light reaches a point, as a multiplier on its own colour.
 ///
 /// A multiplier rather than a replacement: everything upstream — the
