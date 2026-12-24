@@ -395,6 +395,7 @@ fn main() {
         facts: Vec::new(),
         edits: Default::default(),
         picture: None,
+        displays: Vec::new(),
         output: Default::default(),
         palettes: vec![
             "one hue".into(),

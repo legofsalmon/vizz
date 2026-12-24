@@ -16,6 +16,8 @@ pub mod performance;
 pub mod project_bar;
 pub mod history;
 mod desk;
+mod guide;
+mod send;
 mod reasons;
 pub mod stages;
 pub mod thumbs;
@@ -63,7 +65,9 @@ pub fn draw_learn_banner_for_preview(ctx: &egui::Context, label: &str) {
 /// A shortcut nobody can discover is a shortcut nobody uses, and the
 /// number keys in particular are the difference between presets being
 /// playable and being a menu.
-fn shortcuts_overlay(ctx: &egui::Context, open: &mut bool) {
+/// True when the first steps were asked for again.
+fn shortcuts_overlay(ctx: &egui::Context, open: &mut bool) -> bool {
+    let mut again = false;
     egui::Window::new("shortcuts")
         .open(open)
         .collapsible(false)
@@ -103,6 +107,7 @@ fn shortcuts_overlay(ctx: &egui::Context, open: &mut bool) {
                 ("double-click", "rename a pad"),
                 ("scroll", "zoom the modulation canvas"),
                 ("Delete", "remove the selected canvas node"),
+                ("drop a file", "a photo or a scan becomes the shape"),
             ] {
                 ui.horizontal(|ui| {
                     ui.add_sized(
@@ -112,50 +117,10 @@ fn shortcuts_overlay(ctx: &egui::Context, open: &mut bool) {
                     ui.label(what);
                 });
             }
+            ui.separator();
+            again = ui.button("Show the first steps again").clicked();
         });
-}
-
-/// What a first launch says, once, along the bottom of the screen.
-///
-/// Three things and a gesture, because nothing else in the app teaches
-/// the number keys, the play screen or the drop until the `?` overlay is
-/// found — and finding it was the thing nobody did. Any key dismisses it,
-/// as does a click on it; the app remembers, so the second launch is
-/// not the first. Returns true when clicked.
-fn welcome_card(ctx: &egui::Context) -> bool {
-    let mut clicked = false;
-    let area = egui::Area::new(egui::Id::new("welcome-card"));
-    desk::over_picture(area, ctx, egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            let r = egui::Frame::NONE
-                .fill(vizz_design::surface::RAISED)
-                .stroke(egui::Stroke::new(1.0, vizz_design::surface::EDGE))
-                .inner_margin(egui::Margin::symmetric(16, 10))
-                .corner_radius(6.0)
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(
-                                "1 – 9 fire a look  ·  Space flashes  ·  P is the screen you play from  ·  ? lists every key",
-                            )
-                            .size(13.0)
-                            .color(vizz_design::ink::PRIMARY),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "drop a photo or a scan on the window and it becomes the field  ·  any key, or a click here, carries on",
-                            )
-                            .size(12.0)
-                            .color(vizz_design::ink::TERTIARY),
-                        );
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
-            clicked = r.clicked();
-        });
-    clicked
+    again
 }
 
 /// "Press Escape again to quit."
@@ -436,11 +401,12 @@ pub struct Gui {
     /// for a press this handler saw — a space typed into a text field
     /// must not end as a flash release.
     pub punch_keys: Vec<(Punch, bool)>,
-    /// Draw the first-launch card. Set by the app on a launch nobody has
-    /// been welcomed on; cleared by the first key or a click on the card.
-    pub welcome: bool,
-    /// The card was just dismissed, so the app can remember that it was.
-    /// Taken by the app like `preset_key`.
+    /// The first steps, while they are up. See [`Self::welcome`].
+    guide: Option<guide::Guide>,
+    /// The "Send out" sheet is up.
+    pub send_open: bool,
+    /// The first steps were just finished or skipped, so the app can
+    /// remember it. Taken by the app like `preset_key`.
     pub welcome_dismissed: bool,
     /// The performance layout was just entered or left, so the app can
     /// remember which screen to open on. Taken by the app.
@@ -519,7 +485,8 @@ impl Gui {
             asked: None,
             scene_seen: None,
             punch_keys: Vec::new(),
-            welcome: false,
+            guide: None,
+            send_open: false,
             welcome_dismissed: false,
             face_changed: false,
             tap_key: false,
@@ -652,6 +619,7 @@ impl Gui {
             || self.graph_open
             || self.performance
             || self.shortcuts_open
+            || self.send_open
             || self.quit_armed
             || self.crash_prompt.is_some()
             || !self.notices.is_empty()
@@ -661,13 +629,14 @@ impl Gui {
     /// in which case the caller should not act on it (so dragging a
     /// slider does not also trigger app shortcuts).
     pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
-        // The first key of a first launch is the card's cue to go: the
-        // person is doing the thing it said, or knows better.
-        if self.welcome
+        // Escape shuts what is open before it means leave or quit.
+        if self.send_open
             && let WindowEvent::KeyboardInput { event, .. } = event
             && event.state.is_pressed()
+            && event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
         {
-            self.dismiss_welcome();
+            self.send_open = false;
+            return true;
         }
         // Tab is ours whenever nothing is being typed into: the panel
         // must be dismissible even while egui has mouse focus. While a
@@ -840,9 +809,33 @@ impl Gui {
         self.state.egui_input().modifiers.command
     }
 
-    fn dismiss_welcome(&mut self) {
-        self.welcome = false;
+    /// Start the first steps.
+    pub fn welcome(&mut self) {
+        self.guide = Some(guide::Guide::start());
+    }
+
+    fn end_guide(&mut self) {
+        self.guide = None;
         self.welcome_dismissed = true;
+    }
+
+    /// The window holds the picture and none of the controls, which is how
+    /// it looks on a projector.
+    pub fn picture_alone(&self) -> bool {
+        if self.performance { performance::peeking(&self.ctx) } else { !self.visible }
+    }
+
+    /// Put the controls away and leave the picture.
+    fn stand_aside(&mut self) {
+        self.performance = false;
+        self.visible = false;
+        self.graph_open = false;
+        self.drop_text_focus();
+    }
+
+    /// Bring the controls back.
+    pub fn come_back(&mut self) {
+        self.visible = true;
     }
 
     /// Keep the performance row's latch pip in step with a key latch, so
@@ -987,6 +980,28 @@ impl Gui {
         self.edits.drawn(registry, &before, false);
     }
 
+    /// Add what the sheet and the guide asked for to what the screen did.
+    fn take_in(&mut self, aside: PanelActions, actions: &mut PanelActions) {
+        self.send_open |= actions.open_send;
+        if aside.open_setup {
+            self.performance = false;
+            self.visible = true;
+        }
+        if aside.full_screen.is_some() {
+            self.stand_aside();
+            actions.full_screen = aside.full_screen;
+        }
+        actions.ndi_output = aside.ndi_output.or(actions.ndi_output);
+        actions.audio.react = aside.audio.react.or(actions.audio.react);
+        let mine = aside.licence;
+        let theirs = &mut actions.licence;
+        theirs.activate = mine.activate.or(theirs.activate.take());
+        theirs.trial = mine.trial.or(theirs.trial.take());
+        theirs.offline_token = mine.offline_token.or(theirs.offline_token.take());
+        theirs.check_in |= mine.check_in;
+        theirs.release |= mine.release;
+    }
+
     /// The screens are drawn: keep what they did to the controls.
     fn keep_edits(&mut self, registry: &ParamRegistry, mut before: Vec<f32>) {
         // Taking hold of a control while it is being shown off is a change
@@ -1045,13 +1060,31 @@ impl Gui {
         // Before the performance branch, not after: that branch returns
         // early, so an overlay drawn below it never appears in the layout
         // where a shortcut list is most wanted.
-        if self.shortcuts_open {
-            shortcuts_overlay(&self.ctx, &mut self.shortcuts_open);
+        if self.shortcuts_open && shortcuts_overlay(&self.ctx, &mut self.shortcuts_open) {
+            self.shortcuts_open = false;
+            self.performance = false;
+            self.visible = true;
+            self.welcome();
         }
-        // Likewise the welcome: on every face, or a first launch that
-        // pressed P before reading it would lose it.
-        if self.welcome && welcome_card(&self.ctx) {
-            self.dismiss_welcome();
+        let mut aside = PanelActions::default();
+        if self.send_open {
+            send::sheet(&self.ctx, &state, &mut self.send_open, &mut aside);
+        }
+        // Beside the things it points at, so on Build and never over a
+        // question or a learn that is waiting for a hand.
+        if let Some(guide) = &mut self.guide {
+            let mut up = guide.watch(&state, self.send_open);
+            let clear = self.visible
+                && !self.performance
+                && !self.send_open
+                && self.crash_prompt.is_none()
+                && state.midi.learn_target.is_none();
+            if up && clear {
+                up = guide.draw(&self.ctx, &state, &mut aside);
+            }
+            if !up {
+                self.end_guide();
+            }
         }
         if self.quit_armed {
             quit_prompt(&self.ctx);
@@ -1070,9 +1103,12 @@ impl Gui {
         drop_hint(&self.ctx);
         self.notices.draw(&self.ctx);
         if self.performance {
-            let done = self
+            let mut done = self
                 .render_performance(window, device, queue, encoder, target, registry, state, modulation, size_px);
             self.keep_edits(registry, before);
+            if let Ok(actions) = &mut done {
+                self.take_in(aside, actions);
+            }
             return done;
         }
         let mut actions = if self.visible {
@@ -1095,6 +1131,7 @@ impl Gui {
             _ if actions.put_back => Some(Asked::PutBack),
             _ => self.asked,
         };
+        self.take_in(aside, &mut actions);
         // The panel's button and the G key take the same door.
         if actions.open_canvas {
             self.graph_open = true;
@@ -1191,6 +1228,7 @@ impl Gui {
         {
             perf.set_learn_target = Some(None);
         }
+        self.send_open |= perf.open_send;
         if perf.exit {
             self.performance = false;
             self.face_changed = true;
@@ -1598,6 +1636,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1659,6 +1698,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1729,6 +1769,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1791,6 +1832,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1861,6 +1903,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -1967,6 +2010,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2022,6 +2066,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2193,6 +2238,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2252,6 +2298,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2340,6 +2387,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2410,6 +2458,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2480,6 +2529,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: vec!["torso-scan".into(), "logo.png".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2553,6 +2603,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: vec!["torso-scan".into()],
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2791,6 +2842,7 @@ mod tests {
             facts: Vec::new(),
             edits: Default::default(),
             picture: None,
+            displays: Vec::new(),
             clouds: Vec::new(),
             palettes: Vec::new(),
             gravity_grid: None,
@@ -2824,24 +2876,43 @@ mod tests {
         }
     }
 
-    /// A copy waiting on a licence opens with the licence first, unfolded,
-    /// and says plainly that nothing is going out — whatever else the
-    /// sections are doing.
+    /// What the "Send out" sheet says.
+    fn sheet(ctx: &egui::Context, state: &PanelState) -> String {
+        let mut text = String::new();
+        for _ in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))),
+                ..Default::default()
+            });
+            send::sheet(ctx, state, &mut true, &mut PanelActions::default());
+            text = collect_text(&ctx.end_pass().shapes);
+        }
+        text
+    }
+
+    /// A copy without a licence works like any other until somebody sends
+    /// the picture out, and that is where it is asked for one.
     #[test]
-    fn a_locked_copy_leads_with_the_licence() {
+    fn a_locked_copy_asks_only_where_the_picture_goes_out() {
         let ctx = egui::Context::default();
-        let state = PanelState {
+        let mut state = PanelState {
             licence: Some(licence(vizz_licence::Status::Invalid, "Unlicensed", true, false)),
+            displays: vec!["Projector".into()],
             ..Default::default()
         };
         let text = run_panel(&ctx, &registry(), &state);
-        assert!(text.contains("nothing is being sent"), "no word that the output is held: {text}");
-        assert!(text.contains("Unlicensed"), "{text}");
+        assert!(!text.contains("Unlicensed"), "the licence is in front of the look: {text}");
+        assert!(text.contains("Send out"), "no way out: {text}");
+
+        let text = sheet(&egui::Context::default(), &state);
         assert!(text.contains("activate"), "no way to enter a key: {text}");
         assert!(text.contains("start 30-day trial"), "no way to start a trial: {text}");
-        let licence_at = text.find("Unlicensed").unwrap();
-        let signal_at = text.find("what it is made of").expect("the controls still draw");
-        assert!(licence_at < signal_at, "the licence is below the fold of a copy that can do nothing else");
+        assert!(text.contains("Full screen") && text.contains("NDI"), "for what? {text}");
+
+        state.licence = None;
+        let text = sheet(&egui::Context::default(), &state);
+        assert!(!text.contains("activate"), "asked for a licence it has: {text}");
+        assert!(text.contains("only on this screen"), "{text}");
     }
 
     /// Licensed, the section folds away among the machine settings and the
@@ -2888,7 +2959,7 @@ mod tests {
             licence: Some(licence(vizz_licence::Status::Invalid, "Unlicensed", true, false)),
             ..Default::default()
         };
-        let text = run_panel(&ctx, &registry(), &state);
+        let text = sheet(&ctx, &state);
         assert!(text.contains("a key for Light"), "{text}");
     }
 }

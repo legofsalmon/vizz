@@ -25,15 +25,16 @@ use crate::verify::Status;
 ///   but its output carries a "VIZZ · UNLICENSED" mark, burned into the
 ///   master so it reaches Syphon, NDI, recordings and the preview alike.
 ///   A trial or a key removes it on the spot.
-/// - `Lock` — without a usable licence a new session does not start: the
-///   app opens on the licence section and publishes nothing (the master
-///   is black) until a trial or a key is entered, and then starts at
-///   once. A session already running is never stopped.
+/// - `Lock` — without a usable licence a new session sends and records
+///   nothing until a trial or a key is entered, and then can at once. It
+///   shows its picture on its own screen and works as usual there, with
+///   the mark once the picture has the window to itself. A session already
+///   running is never stopped.
 ///
 /// `Lock` is the owner's choice — "trial, then lock", as Light does: the
 /// trial is the way in, and a finished trial or no licence at all means
-/// the next launch waits on the licence screen. Headless runs, which have
-/// no screen to wait on, get the mark instead; see [`headless`].
+/// the next launch asks before it sends. Headless runs, which have no
+/// screen to ask on, get the mark instead; see [`headless`].
 pub const POLICY: Policy = Policy::Lock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

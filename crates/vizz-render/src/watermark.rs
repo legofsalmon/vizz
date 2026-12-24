@@ -305,27 +305,6 @@ impl Watermark {
     }
 }
 
-/// Clear the master to black: what a locked session publishes, and what
-/// its preview shows behind the licence panel.
-pub fn blackout(encoder: &mut wgpu::CommandEncoder, master: &wgpu::TextureView) {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("licence-blackout"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: master,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
