@@ -946,15 +946,20 @@ The flat route list still works and its offsets sum with the graph's.
 
 ## Performance layout
 
-Press **P**. Eight assigned faders, a master, and the two or three facts
-that matter when something goes wrong — is the output live, is it dropping
-frames, is audio still arriving.
+Press **P**, or **Play** at the top. The picture and the looks stay where
+Build has them. Along the bottom are your faders and the master, in one row.
+Beside the picture are five moments to hold (flash, strobe, black, freeze,
+invert), each with its key on it, and a switch that changes scenes for you
+in time with the music.
 
-Deliberately not a smaller control panel. The panel is for building a
-look: every parameter, dense, read at a desk. This is for playing one. A
-control you did not decide to reach for in advance is a control you will
-not find in a dark room, and having it on screen only makes the ones you
-do want harder to hit.
+**More** opens the rest in the same column: the set list, the scene pads,
+flat layers, gravity, and MIDI learn under each fader. Nothing else on the
+screen moves, and vizz remembers whether you left it open.
+
+Deliberately not a smaller control panel. Build is for making a look, with
+every parameter in reach. This is for playing one. A control you did not
+decide to reach for in advance is a control you will not find in a dark
+room, and having it on screen only makes the ones you do want harder to hit.
 
 The faders are drawn by hand rather than with `egui::Slider`, because the
 built-in vertical slider is a thin rail with a small handle whatever size
@@ -971,13 +976,13 @@ your faders. A slot pointing at a parameter this build no longer has draws
 as an empty placeholder rather than vanishing, so the layout cannot reflow
 mid-set.
 
-Eight is a deliberate limit — enough for the things worth reaching for,
-few enough that each stays large and unambiguous under stage lighting.
+A new show starts with eight: enough for the things worth reaching for, few
+enough that each stays large under stage lighting. The **−** and **+** beside
+"Your faders" change that, from four to twenty-four, and a show keeps the
+number it was saved with.
 
-The preset block sits above the faders as a grid of tiles, numbered to
-match the number keys, so it doubles as the legend for them. Presets were
-the largest thing missing from this layout: without them, changing look
-meant leaving it, which is the one thing the layout exists to avoid. See
+The looks under the picture are numbered to match the number keys, so the
+row doubles as the legend for them. See
 [Pictures and families](#pictures-and-families) for what is on a tile.
 
 ## Camera and room
@@ -1266,8 +1271,8 @@ and the app carries on, filling it back in as you play.
 Looks are also **grouped by what they were built on**, which each preset
 records when it is saved — the cloud slot's own name for a cloud look, the
 shape's name otherwise. Those sort into five families, each with its own
-colour on the tile's leading edge and as the heading in front of its
-group:
+colour on the tile's leading edge. The heading in front of a group is what
+its looks were built on:
 
 | family | what is in it |
 | --- | --- |
@@ -1277,9 +1282,7 @@ group:
 | demo set | the shipped set's looks, whose source ends in " set" |
 | built in | the looks that ship with the app |
 
-Anything saved before looks recorded a source lands in **unsorted**. The
-heading is dropped when a library has only one family, since a heading
-over the whole list says nothing.
+Anything saved before looks recorded a source comes last, under **other**.
 
 Grouping changes where a look sits on screen and never what fires it: the
 slot number stays on every tile, because that is what `/preset/recall`,
@@ -1366,7 +1369,7 @@ gravity layer's own grid in `gravity-grid.json` next to it.
 Sixteen scenes and sixteen gravity slots is a generous evening if the set
 is one continuous thing, and nowhere near enough if it is twelve songs that
 each want their own looks. A **deck** is a page of both grids together, one
-per song. The chips above the pads on the performance layout are the set
+per song. The chips above the pads, under **More** on Play, are the set
 list: click one to turn the page, right-click for rename, duplicate, delete
 and the Resolume column range, `+` for a fresh page. Twenty-four pages.
 
@@ -2143,10 +2146,8 @@ dot grid on dark). Recall one and the print look arrives whole — the
 particle field steps aside via `/particles/count 0`, which is itself
 part of the look and comes back with the next particle preset.
 
-**The performance layout grows a LAYERS strip** when any layer is on —
-hidden otherwise, like the gravity grid, so the screen spends nothing
-on it until it is in use. Per layer: the ink swatch, the generator
-(click cycles, right-click cycles back — off is on the wheel), the
+**Play has the layers under More.** Per layer: the ink swatch, the generator
+(click cycles, right-click lists them all), the
 blend mode, and drags for opacity and frequency. Faders remain the way
 to ride any layer parameter under MIDI.
 
@@ -2302,7 +2303,7 @@ failure: the visuals and OSC keep running.
 ### Controllers vizz knows
 
 Some controllers arrive already mapped. Plug one in and its grid is the
-app's grid, its faders are the performance layout's first row, and its
+app's grid, its faders are the first eight on Play, and its
 pads light up to show what is loaded, what is playing, and where the
 autopilot is going next.
 

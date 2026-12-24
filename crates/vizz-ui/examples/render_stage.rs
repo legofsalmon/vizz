@@ -157,6 +157,7 @@ fn main() {
         })
         .collect();
     let state = performance::PerformanceState {
+        more: false,
         project: "Warehouse",
         record_countdown: None,
         decks: &decks,

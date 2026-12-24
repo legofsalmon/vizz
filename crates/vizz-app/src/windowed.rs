@@ -725,6 +725,7 @@ impl App {
     /// A panel as a launch opens it.
     fn fresh_gui(&self, window: &Window, device: &wgpu::Device, format: wgpu::TextureFormat) -> Gui {
         let mut gui = Gui::new(window, device, format);
+        gui.stage_more = crate::settings::load().stage_more;
         gui.visible = self.opts.show_gui;
         // The canvas comes back where it was left — pan, zoom, patch
         // name — instead of at the origin with the name field blank.
@@ -1847,7 +1848,7 @@ impl App {
             state.gui.performance = true;
         }
         if std::mem::take(&mut state.gui.face_changed)
-            && let Err(e) = crate::settings::save_start_on_stage(state.gui.performance)
+            && let Err(e) = crate::settings::save_start_on_stage(state.gui.performance, state.gui.stage_more)
         {
             log::warn!("could not remember which screen was up: {e:#}");
         }

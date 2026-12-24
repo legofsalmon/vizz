@@ -137,6 +137,8 @@ pub struct PerformanceState<'a> {
     /// Whether Resolume's column launches are being followed, or `None`
     /// where the toggle is not on offer.
     pub follow_columns: Option<bool>,
+    /// "More" is open: scenes, the set list, layers and gravity.
+    pub more: bool,
 }
 
 /// One page, as the chip row needs to see it.
@@ -169,6 +171,8 @@ pub struct PerformanceActions {
     /// Carried separately from `macros_changed` so the app can say what
     /// happened — removing a fader that held something is worth a word.
     pub fader_count_changed: Option<bool>,
+    /// Open or close "More".
+    pub more: Option<bool>,
     /// Leave the performance layout.
     pub exit: bool,
     /// Open the "Send out" sheet.
@@ -240,40 +244,15 @@ pub struct DeckActions {
 }
 
 
-/// The pane's hairline. Dim on purpose: it marks where the picture is,
-/// and a bright rule would be a bright rectangle in a dark room.
-const PANE_EDGE: egui::Color32 = vizz_design::surface::HAIRLINE;
+/// The tallest the fader block may stand. Past this a taller track is no
+/// easier to play and the height is the picture's.
+const FADERS_MAX_H: f32 = 200.0;
+/// The most of a window's height the faders may take when they wrap.
+const FADERS_SHARE: f32 = 0.42;
 
-/// Below this window width the desk closes and the layout is one column.
-/// A picture too small to judge beside a grid too tight to hit is worse
-/// than either done properly.
-const DESK_MIN_W: f32 = 1180.0;
-/// The narrowest the control column may be squeezed: eight gravity pads
-/// plus their gaps at a size a hand can still hit. Sixteen used to set
-/// this, before the scene grid moved to the desk.
-const COL_MIN_W: f32 = 470.0;
-/// The smallest picture worth calling a preview.
-const PANE_MIN_W: f32 = 420.0;
-
-
-/// How wide the control column is.
-///
-/// Named, rather than computed at its one call site, because the widgets
-/// inside the column have to be *told* it: the column's `Ui` is set to the
-/// full inner width — the status strip spans that — so anything laying
-/// itself out from `available_width` wraps across the output pane instead
-/// of inside its column. The layer strip has always been handed this. The
-/// preset row was not, which nobody could see while a library was a
-/// handful and everybody could see the moment one was a hundred and sixty.
-fn column_width(inner_w: f32, desk: bool) -> f32 {
-    if !desk {
-        return inner_w;
-    }
-    // Narrower now that the scene grid has gone to the desk. What is left
-    // has to carry the gravity grid at eight pads wide, which is what sets
-    // the floor; everything else in the column is a single row.
-    (inner_w * 0.42).clamp(COL_MIN_W, inner_w - PANE_MIN_W - PAD)
-}
+/// How much of the set list shows before it scrolls. A full evening of
+/// songs would otherwise push the pads they belong to off the column.
+const SET_LIST_H: f32 = 112.0;
 
 /// The largest rect of `aspect` that fits inside `outer`, centred.
 ///
@@ -293,139 +272,6 @@ pub(crate) fn letterbox(outer: egui::Rect, aspect: f32) -> egui::Rect {
     egui::Rect::from_center_size(outer.center(), vec2(w, h))
 }
 
-/// Paint the scrim around `pane`, or over everything when there is none.
-///
-/// Four rects rather than one with a hole, because the point is that
-/// every label keeps an opaque ground while the picture keeps none: a
-/// single translucent sheet would dim the output and still leave text
-/// sitting on whatever a strobe does next.
-fn paint_scrim(
-    ui: &egui::Ui,
-    slots: &[egui::layers::ShapeIdx],
-    full: Vec2,
-    pane: Option<egui::Rect>,
-) {
-    let all = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), full);
-    let ink = egui::Color32::from_rgba_unmultiplied(PANEL_BG.r(), PANEL_BG.g(), PANEL_BG.b(), 242);
-    let fill = |rect: egui::Rect| egui::Shape::rect_filled(rect, 0.0, ink);
-    let none = egui::Shape::Noop;
-    match pane {
-        None => {
-            ui.painter().set(slots[0], fill(all));
-            for slot in &slots[1..] {
-                ui.painter().set(*slot, none.clone());
-            }
-        }
-        Some(pane) => {
-            let pane = pane.intersect(all);
-            // Above, below, left, right.
-            ui.painter().set(
-                slots[0],
-                fill(egui::Rect::from_min_max(all.left_top(), egui::pos2(all.right(), pane.top()))),
-            );
-            ui.painter().set(
-                slots[1],
-                fill(egui::Rect::from_min_max(
-                    egui::pos2(all.left(), pane.bottom()),
-                    all.right_bottom(),
-                )),
-            );
-            ui.painter().set(
-                slots[2],
-                fill(egui::Rect::from_min_max(
-                    egui::pos2(all.left(), pane.top()),
-                    egui::pos2(pane.left(), pane.bottom()),
-                )),
-            );
-            ui.painter().set(
-                slots[3],
-                fill(egui::Rect::from_min_max(
-                    egui::pos2(pane.right(), pane.top()),
-                    egui::pos2(all.right(), pane.bottom()),
-                )),
-            );
-        }
-    }
-}
-
-/// The CONTROLS caption and its hint line, which sit between the pads
-/// and the faders and so belong to the desk's height.
-const CAPTION_H: f32 = 34.0;
-
-/// Where last frame's measured scene-block height lives.
-fn scene_h_id() -> egui::Id {
-    egui::Id::new("performance-scene-h")
-}
-
-/// Below this window height the preset block shows one row of tiles and
-/// a glimpse of the next rather than two rows. Purely about the tiles;
-/// what stands down and when is [`StandDown`]'s business.
-const SHORT_WINDOW: f32 = 780.0;
-
-/// How the sections between the status strip and the desk stand down
-/// when the faders would otherwise starve, and come back when there is
-/// room again.
-///
-/// Measured, not predicted, and in two steps: first LAYERS and the
-/// preset tiles, then PUNCH — the punches are the last thing a hand
-/// wants to lose. `cost` is what each step freed, measured on the frame
-/// after it was taken, and a step is only undone once the room to spare
-/// exceeds what undoing it will cost. That is the hysteresis. Standing a
-/// section down frees exactly the room that would say it can return, so
-/// a single test oscillates at frame rate; the fixed height floor that
-/// used to stand in for this only held below one window size, and above
-/// it — 1280x800 with a filled gravity grid — the top of the screen
-/// flickered between two layouts every frame.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-struct StandDown {
-    /// 0: everything drawn; 1: LAYERS and PRESETS down; 2: PUNCH too.
-    level: u8,
-    /// Points each step freed, indexed by the level it led to, minus one.
-    cost: [f32; 2],
-    /// The block's height on the frame before a step, so the frame after
-    /// can measure what the step freed.
-    measuring_from: Option<f32>,
-}
-
-impl StandDown {
-    const MAX: u8 = 2;
-    /// A little more than the cost, so a section returns with room to
-    /// spare rather than at exactly the point it starved.
-    const SLACK: f32 = 8.0;
-
-    /// Settle the level for the next frame from what this one measured:
-    /// `above` is the height of the block that stands down, `room` what
-    /// the faders were left, `floor` what they need.
-    fn step(&mut self, above: f32, room: f32, floor: f32) {
-        if let Some(before) = self.measuring_from.take()
-            && self.level > 0
-        {
-            self.cost[usize::from(self.level) - 1] = (before - above).max(0.0);
-        }
-        if room < floor {
-            if self.level < Self::MAX {
-                self.measuring_from = Some(above);
-                self.level += 1;
-            }
-        } else if self.level > 0 && room - floor >= self.cost[usize::from(self.level) - 1] + Self::SLACK {
-            self.level -= 1;
-        }
-    }
-
-    fn hides_layers(self) -> bool {
-        self.level >= 1
-    }
-
-    fn hides_punch(self) -> bool {
-        self.level >= Self::MAX
-    }
-}
-
-/// Where the stand-down state lives between frames. See the layout body.
-fn stand_id() -> egui::Id {
-    egui::Id::new("performance-stand-down")
-}
-
 /// Where the peek toggle's state lives between frames.
 fn peek_id() -> egui::Id {
     egui::Id::new("performance-peek")
@@ -436,6 +282,12 @@ pub(crate) fn peeking(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(peek_id())).unwrap_or(false)
 }
 
+/// The stage: the picture where Build has it, the looks under it, and the
+/// faders and the master along the bottom edge, in one row.
+///
+/// Beside the picture is what a hand holds, and under "More" what a longer
+/// set is made of: scenes, the set list, flat layers and gravity. They open
+/// in the same column, so nothing on the screen moves when they do.
 pub fn draw(
     ctx: &egui::Context,
     registry: &ParamRegistry,
@@ -443,470 +295,232 @@ pub fn draw(
     macros: &mut Macros,
 ) -> PerformanceActions {
     let mut actions = PerformanceActions::default();
-
-    egui::Area::new(egui::Id::new("performance"))
-        .fixed_pos([0.0, 0.0])
-        .show(ctx, |ui| {
-            // Fill the window: an Area is content-sized, so without this
-            // the layout collapses to whatever the widgets need and leaves
-            // a third of the screen empty.
-            let full = ui
-                .ctx()
-                .input(|i| i.raw.screen_rect)
-                .map(|r| r.size())
-                .unwrap_or_else(|| vec2(1280.0, 800.0));
-            ui.set_min_size(full);
-            // A near-opaque scrim between the layout and the live preview
-            // it composites over. Without it every label sat directly on
-            // the output, and the output is the one thing guaranteed to
-            // go bright white at the exact moments this screen matters —
-            // a strobe, a bloom — taking the BPM readout, the fader
-            // values and the binding chips with it. A few percent still
-            // bleeds through, deliberately: the show stays ambiently
-            // present without ever competing with the text.
-            // Peek: stand the controls aside and let the show through.
-            //
-            // The output is already rendered underneath this layout — the
-            // scrim is the only thing hiding it — so showing it costs
-            // nothing but restraint. Which matters, because the one thing
-            // a performance screen cannot show you is the performance:
-            // every section is full-width and stacked, so the picture you
-            // are mixing is behind an opaque sheet of its own controls.
-            //
-            // Held state rather than momentary. Momentary reads better in
-            // a demo and fails in a room: checking your output is not a
-            // thing you do for half a second with a finger held down, it
-            // is a thing you do while deciding what to do next.
-            let peeking = ui.ctx().data_mut(|d| *d.get_temp_mut_or(peek_id(), false));
-            actions.peeking = peeking;
-            // Whether the window is too short to carry the optional
-            // sections *and* the faders.
-            //
-            // The faders used to take whatever was left over, which made
-            // them the first thing to go — and they are the last thing
-            // that should. At 1024x640 and 900x700 the entire block
-            // including the master fader was laid out below the window
-            // and culled: the CONTROLS caption drew with nothing under
-            // it, and the dim fader that recovers a black output was
-            // simply absent.
-            //
-            // So the block is reserved and the sections above stand
-            // down instead, exactly as they already do while peeking.
-            // Measured on the previous frame rather than predicted:
-            // predicting it means duplicating the height arithmetic of
-            // every section here, which is the kind of second copy that
-            // drifts. One frame late is invisible on a resize and the
-            // layout settles immediately.
-            let stand: StandDown =
-                ui.ctx().data_mut(|d| *d.get_temp_mut_or(stand_id(), StandDown::default()));
-            // How tall the block that stands down came to this frame.
-            let mut above_h = 0.0_f32;
-            // The scrim is painted *around* the output pane, not over it,
-            // so the picture comes through at full strength while every
-            // label keeps its opaque ground. Four rects — above, below,
-            // left, right — rather than one.
-            //
-            // Reserved now and filled in at the end: the pane's rect is
-            // not known until the fader block has been measured, and a
-            // shape added later would paint over the widgets.
-            let scrim: Vec<egui::layers::ShapeIdx> = (0..4)
-                .map(|_| ui.painter().add(egui::Shape::Noop))
-                .collect();
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-
-            let inner_w = full.x - PAD * 2.0;
-            ui.add_space(PAD * 0.5);
-            // How wide the control column is, and so how much is left for
-            // the picture.
-            //
-            // A share rather than a fixed width: the sections have to
-            // stay usable, and sixteen pads at their minimum readable
-            // size is what sets the floor. Below the width where both
-            // can hold, the column takes everything and the pane closes
-            // — a two-inch preview beside a cramped grid helps nobody, so
-            // a small window goes back to being the single column it was.
-            let desk = full.x >= DESK_MIN_W && !peeking;
-            let col_w = column_width(inner_w, desk);
-            ui.horizontal(|ui| {
-                ui.add_space(PAD);
-                ui.vertical(|ui| {
-                    ui.set_width(inner_w);
-                    status_strip(ui, registry, state, &mut actions, inner_w);
-                    ui.add_space(10.0);
-                    // Where the picture starts, measured rather than
-                    // assumed: the strip wraps at narrow widths.
-                    let pane_top = ui.cursor().top();
-                    // An explicitly allocated region, not a scope with a
-                    // width set on it.
-                    //
-                    // `set_width` is a minimum and `set_max_width` did
-                    // not hold either: the layer strip and the gravity
-                    // grid both size themselves from `available_width`,
-                    // kept reading the parent's, and drew straight across
-                    // the output pane. Allocating the rect is the only
-                    // form that actually bounds what the children can
-                    // see. Zero height means "as tall as the content".
-                    ui.allocate_ui_with_layout(
-                    egui::vec2(col_w, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-
-                    // Everything between the status strip and the faders
-                    // stands down while peeking. Dimming it instead was
-                    // the first attempt and it does not work: a dim
-                    // sixteen-pad grid is still a sixteen-pad grid over
-                    // the picture. The two rows that stay are the two a
-                    // hand is already on.
-                    let above_top = ui.cursor().top();
-                    if !peeking && !stand.hides_punch() {
-                        section(ui, "PUNCH");
-                        punch_row(ui, registry, state, &mut actions);
-                        ui.add_space(10.0);
-                    }
-
-                    if !peeking && !stand.hides_layers() && layer_strip(ui, registry, col_w) {
-                        ui.add_space(10.0);
-                    }
-
-                    if !state.presets.is_empty() && !peeking && !stand.hides_layers() {
-                        section(ui, "PRESETS · cut");
-                        preset_row(ui, state, &mut actions, col_w, full.y);
-                        ui.add_space(10.0);
-                    }
-
-                    // What stood down, said. A row that vanishes when the
-                    // window shrinks reads as a bug unless something says
-                    // a taller window brings it back. Inside the measured
-                    // block, so the same budget pays for it.
-                    if !peeking && stand.hides_layers() {
-                        ui.label(
-                            egui::RichText::new(if stand.hides_punch() {
-                                "taller window → punch, layers and preset tiles"
-                            } else {
-                                "taller window → layers and preset tiles"
-                            })
-                            .size(11.0)
-                            .color(INK_3),
-                        );
-                        ui.add_space(6.0);
-                    }
-                    above_h = ui.cursor().top() - above_top;
-
-                    });
-                    // The bottom of the desk: the pads and the faders, both
-                    // full width, under both columns.
-                    //
-                    // These are the two things played rather than set,
-                    // and they belong together — a controller puts its
-                    // pads above its faders for the same reason. In a
-                    // column the grid also had to wrap to two rows of
-                    // eight to keep its names; across the full width
-                    // sixteen pads are 80 points each and every name
-                    // fits on one line.
-                    //
-                    // It separates the two grids as well, which colour
-                    // alone was only papering over: scenes are on the
-                    // desk you play, gravity is in the column you edit.
-                    ui.set_width(inner_w);
-                    // Whatever vertical space is left goes to the faders,
-                    // which are the thing you actually play. Measured from
-                    // the cursor rather than guessed, so adding a row above
-                    // shortens the faders instead of pushing them off.
-                    // Measured before the CONTROLS caption is drawn, so
-                    // the caption's height has to be taken off the budget
-                    // here — the faders start that much lower than this
-                    // number implies.
-                    //
-                    // It was not, and the block overran the window bottom
-                    // by exactly the caption's height: the wells drew,
-                    // and all three label lines fell off the bottom edge.
-                    // Which looked like "the layout lost the faders" and
-                    // was really "the faders are 34 points too low".
-                    let used = ui.cursor().top() + if peeking { 0.0 } else { CAPTION_H };
-                    // The floor is the real column height — track plus its
-                    // three label lines — not a guess. The old 46-point
-                    // allowance was 11 short of the labels it was
-                    // reserving for, which is exactly the bottom row of
-                    // text it pushed off the window.
-                    let mut left = (full.y - used - PAD).max(FADER_ABS_MIN + FADER_CHROME + 6.0);
-                    if desk {
-                        // Same reasoning as peeking, for the same reason:
-                        // faders that swell to fill whatever the sections
-                        // did not use would eat the picture from below,
-                        // and how tall they are would depend on how many
-                        // scenes happen to be stored. Fixed share, pinned
-                        // to the bottom edge.
-                        // How tall the scene block was last frame.
-                        //
-                        // Its height depends on what is in it — whether
-                        // autopilot is armed, whether a pad is waiting —
-                        // so it cannot be computed before drawing it, and
-                        // the desk has to be positioned before. Last
-                        // frame's measurement is right in every frame but
-                        // the one where it changes, and wrong by a row
-                        // for a sixtieth of a second in that one.
-                        let scene_h = ui
-                            .ctx()
-                            .data_mut(|d| *d.get_temp_mut_or(scene_h_id(), 150.0f32));
-                        // What is left once the pads have taken theirs.
-                        // Sizing the faders before subtracting the pads
-                        // ran them off the bottom edge by exactly the
-                        // height of the block that had been added above
-                        // them.
-                        left = (full.y - PAD - used - scene_h)
-                            .max(FADER_ABS_MIN + FADER_CHROME + 6.0)
-                            .min(full.y * 0.26);
-                        let gap = full.y - PAD - used - left - scene_h;
-                        if gap > 0.0 {
-                            ui.add_space(gap);
-                        }
-                    }
-                    // The pads, at the top of the desk.
-                    let desk_top = ui.cursor().top();
-                    if !peeking {
-                        let top = desk_top;
-                    // The set list, above both grids, and inside the block
-                    // `measured` covers — so the gap above the pads shrinks
-                    // by the row's height next frame and the faders keep
-                    // the room they had.
-                    //
-                    // Drawn at every size, including the ones where PUNCH
-                    // and LAYERS stand down. It was guarded by `cramped`
-                    // at first, on the theory that the single-column
-                    // layout has no gap to give up and the row would come
-                    // straight off the fader budget — but the budget
-                    // absorbs it: removing the guard and re-running the
-                    // window sweep changed nothing, and it takes about
-                    // three hundred points of added height before the
-                    // faders are laid out below the window at all. Hiding
-                    // the set list on a laptop screen, which is where a
-                    // set list is most needed, was a real cost paid
-                    // against a theoretical one.
-                    deck_row(ui, state, &mut actions);
-                    if let Some(gravity) = state.gravity.filter(|_| !peeking) {
-                        section(ui, "GRAVITY · blend");
-                        // Sixteen empty pads for a layer nobody has touched
-                        // is a lot of screen spent saying nothing — but
-                        // hiding the row entirely hid its *store* button
-                        // too, which was the only way to fill it. That is
-                        // not a hidden feature, it is a locked door with
-                        // the key inside. Empty draws one teaching row
-                        // whose button captures the first pad; the full
-                        // grid takes over from there.
-                        if gravity.names.iter().all(|n| n.is_none()) {
-                            gravity_ghost(ui, &mut actions);
-                        } else {
-                            let mut bounded = gravity.clone();
-                            bounded.width = Some(inner_w);
-                            actions.gravity =
-                                crate::grid_view::draw_with_id(ui, &bounded, "gravity-grid");
-                        }
-                        ui.add_space(10.0);
-                    }
-
-
-
-                        section(ui, "SCENES · blend");
-                        let mut scenes = state.grid.clone();
-                        scenes.width = Some(inner_w);
-                        actions.grid = crate::grid_view::draw(ui, &scenes);
-                        ui.add_space(10.0);
-                        // Measured to include the caption below, which is
-                        // part of the block the gap has to account for.
-                        let measured = ui.cursor().top() - top + CAPTION_H;
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(scene_h_id(), measured));
-                    }
-                    if peeking {
-                        // The point of standing the other rows down is to
-                        // see the output, and faders that grow to fill the
-                        // gap put the controls straight back over it. So
-                        // they keep roughly the height they had, and the
-                        // space that was freed stays free.
-                        //
-                        // A third of the window: enough for two rows of
-                        // eight at a readable size, which is what the
-                        // full layout gives them anyway.
-                        left = left.min(full.y * 0.34);
-                        // Held at the bottom, so the freed space is one
-                        // block in the middle of the screen rather than a
-                        // gap under the status strip with the faders
-                        // floating in the centre.
-                        let gap = full.y - PAD - used - left;
-                        if gap > 0.0 {
-                            ui.add_space(gap);
-                        }
-                    }
-                    if !peeking {
-                        // The caption carries the count controls, because
-                        // that is where you are already looking when you
-                        // decide there are too few or too many.
-                        ui.horizontal(|ui| {
-                            section(ui, "FADERS");
-                            ui.add_space(6.0);
-                            let count = macros.count();
-                            let minus = ui
-                                .add_enabled(
-                                    count > vizz_mod::perform::MACRO_MIN,
-                                    egui::Button::new(
-                                        egui::RichText::new("−").size(12.0).color(INK_3),
-                                    )
-                                    .small(),
-                                )
-                                .on_hover_text("one fewer fader — the one on the end goes");
-                            if minus.clicked() {
-                                actions.fader_count_changed = Some(false);
-                            }
-                            // The number, so pressing the buttons is not
-                            // the only way to know where you are between
-                            // the limits.
-                            ui.label(
-                                egui::RichText::new(format!("{count}"))
-                                    .size(11.0)
-                                    .monospace()
-                                    .color(INK_3),
-                            );
-                            let plus = ui
-                                .add_enabled(
-                                    count < vizz_mod::perform::MACRO_MAX,
-                                    egui::Button::new(
-                                        egui::RichText::new("+").size(12.0).color(INK_3),
-                                    )
-                                    .small(),
-                                )
-                                .on_hover_text(format!(
-                                    "one more fader — up to {}",
-                                    vizz_mod::perform::MACRO_MAX
-                                ));
-                            if plus.clicked() {
-                                actions.fader_count_changed = Some(true);
-                            }
-                        });
-                        // The faders are user-chosen, and the gesture that
-                        // chooses them is clicking text that does not look
-                        // clickable. One line naming it is the cheapest fix;
-                        // the hovers on the label and the "assign"
-                        // placeholder say the same thing up close.
-                        //
-                        // Stands down while peeking, along with the pads:
-                        // a line teaching reassignment is the wrong thing
-                        // to spend the output's screen on.
-                        ui.label(
-                            egui::RichText::new(
-                                "click a fader's name to reassign it · click its value for a modulator · right-click a fader to reset it",
-                            )
-                            .size(11.0)
-                            .color(INK_4),
-                        );
-                    }
-                    // The budget, measured where the faders actually
-                    // begin rather than predicted from further up.
-                    //
-                    // Every prediction has been wrong by whatever was
-                    // added below the measurement afterwards: first the
-                    // CONTROLS caption, then the line teaching
-                    // reassignment, and then — only in the single-column
-                    // layout, because the desk branch subtracts it and
-                    // this one did not — the entire scene deck. At
-                    // 1024x640 that handed the block 369 points starting
-                    // at y=393 of a 640-point window, so all sixteen
-                    // faders and the master were laid out under the
-                    // window and culled: the caption drew over nothing,
-                    // and the dim fader that recovers a black output was
-                    // simply absent.
-                    //
-                    // `left` above still positions the desk block in desk
-                    // mode, where the gap is sized so the two agree.
-                    // This is the number the faders are actually given.
-                    let fader_top = ui.cursor().top();
-                    let floor = FADER_ABS_MIN + FADER_CHROME + 6.0;
-                    let room = full.y - fader_top - PAD;
-                    // Next frame's stand-down: the sections above give
-                    // way, a step at a time, when the room left cannot
-                    // hold the block, and come back once there is room
-                    // to spare for what coming back costs.
-                    ui.ctx().data_mut(|d| {
-                        d.get_temp_mut_or(stand_id(), StandDown::default())
-                            .step(above_h, room, floor);
-                    });
-                    faders(ui, registry, macros, state, &mut actions, inner_w, room.max(floor));
-
-                    // The hole the picture comes through.
-                    //
-                    // In desk mode it is the right column between the
-                    // status strip and the faders; while peeking it is
-                    // the whole band the stood-down sections vacated.
-                    // Otherwise there is no hole and the scrim is one
-                    // sheet, exactly as before.
-                    let pane = if desk {
-                        Some(egui::Rect::from_min_max(
-                            egui::pos2(PAD + col_w + PAD, pane_top),
-                            egui::pos2(full.x - PAD, desk_top - 6.0),
-                        ))
-                    } else if peeking {
-                        Some(egui::Rect::from_min_max(
-                            egui::pos2(PAD, pane_top),
-                            egui::pos2(full.x - PAD, full.y - PAD - left - 6.0),
-                        ))
-                    } else {
-                        None
-                    };
-                    // The picture, drawn into the pane.
-                    //
-                    // Not a hole in the scrim: a hole shows whatever part
-                    // of the full-window render happens to fall behind
-                    // it, which is a crop of the output rather than a
-                    // view of it. Barely noticeable when the opening is
-                    // most of the window — which is why peek got away
-                    // with it — and plainly wrong the moment the picture
-                    // shares the screen, where it showed the right-hand
-                    // half of the frame and nothing else.
-                    //
-                    // With a texture the pane is scrimmed like everything
-                    // else and the image is painted on top, letterboxed
-                    // to the output's aspect so a 16:9 master in a wide
-                    // pane is a 16:9 picture rather than a stretched one.
-                    let drawn = match (pane, state.output_texture) {
-                        (Some(pane), Some(id)) => {
-                            let fitted = letterbox(pane, state.output_aspect);
-                            ui.painter().image(
-                                id,
-                                fitted,
-                                egui::Rect::from_min_max(
-                                    egui::pos2(0.0, 0.0),
-                                    egui::pos2(1.0, 1.0),
-                                ),
-                                egui::Color32::WHITE,
-                            );
-                            Some(fitted)
-                        }
-                        _ => None,
-                    };
-                    // With an image there is nothing to see through, so
-                    // the scrim covers everything as it always did.
-                    paint_scrim(ui, &scrim, full, pane.filter(|_| drawn.is_none()));
-                    if let Some(pane) = drawn.or(pane) {
-                        // A hairline, so the pane reads as the output
-                        // rather than as space nobody got round to
-                        // filling. Faint enough that a dark frame does
-                        // not draw a bright box around itself.
-                        ui.painter().rect_stroke(
-                            pane,
-                            2.0,
-                            egui::Stroke::new(1.0, PANE_EDGE),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                });
-            });
+    // Held rather than momentary: watching the output is a thing you do
+    // while deciding what to do next, not for as long as a finger is down.
+    let watching = peeking(ctx);
+    actions.peeking = watching;
+    let screen = ctx.input(|i| i.raw.screen_rect).unwrap_or_else(|| ctx.content_rect());
+    let mut root = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::new("performance"),
+        egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(screen),
+    );
+    root.spacing_mut().item_spacing = vec2(6.0, 6.0);
+    let ground = crate::desk::ground(PANEL_BG);
+    let actions_ref = &mut actions;
+    egui::Panel::top("stage-top").frame(ground).show(&mut root, |ui| {
+        status_strip(ui, registry, state, actions_ref, ui.available_width());
+    });
+    // The faders are placed before anything else can take their room: they
+    // are played, and the master is what brings a black output back.
+    let inner = screen.width() - f32::from(ground.inner_margin.sum().x as i16);
+    let rows = fader_rows_for(macros.count(), inner);
+    let least = rows as f32 * (FADER_ABS_MIN + FADER_CHROME + 6.0 + LABEL_GAP * 2.0);
+    let height = (screen.height() * 0.22).min(FADERS_MAX_H).max(least);
+    egui::Panel::bottom("stage-faders").frame(ground).show(&mut root, |ui| {
+        if !watching {
+            fader_caption(ui, macros, actions_ref);
+        }
+        // Scrolls only where so many rows are needed that they would take
+        // the window; the master is in the first.
+        let shown = (screen.height() * FADERS_SHARE).min(height);
+        egui::ScrollArea::vertical()
+            .id_salt("stage-faders")
+            .max_height(shown)
+            .min_scrolled_height(shown)
+            .show(ui, |ui| faders(ui, registry, macros, state, actions_ref, inner, height));
+    });
+    let picture = |ui: &mut egui::Ui| {
+        crate::desk::picture(ui, state.output_texture, state.output_aspect);
+    };
+    let bare = egui::Frame::NONE.fill(vizz_design::surface::GROOVE);
+    if watching {
+        egui::CentralPanel::default().frame(bare).show(&mut root, picture);
+        return actions;
+    }
+    let looks_fit = screen.height() >= crate::desk::STRIP_MIN_H;
+    if screen.width() >= crate::desk::SIDE_BY_SIDE {
+        crate::desk::controls_column(screen).frame(ground).show(&mut root, |ui| {
+            // In a room of its own, so that a row a little too wide is cut
+            // rather than widening the column and moving the picture.
+            let room = ui.available_rect_before_wrap();
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));
+            egui::ScrollArea::vertical().id_salt("stage-column").auto_shrink([false, false]).show(
+                &mut inside,
+                |ui| column(ui, registry, state, actions_ref),
+            );
+            ui.allocate_rect(room, Sense::hover());
         });
-
+        if looks_fit {
+            egui::Panel::bottom("stage-looks")
+                .frame(ground)
+                .show(&mut root, |ui| looks(ui, state, actions_ref));
+        }
+        egui::CentralPanel::default().frame(bare).show(&mut root, picture);
+        return actions;
+    }
+    // Too narrow for a column: one above the other, and what does not fit
+    // between the picture and the faders scrolls there.
+    let tall = (screen.width() / state.output_aspect.max(0.1)).min(screen.height() * 0.32);
+    egui::Panel::top("stage-picture").frame(bare).exact_size(tall).show(&mut root, picture);
+    egui::CentralPanel::default().frame(ground).show(&mut root, |ui| {
+        egui::ScrollArea::vertical().id_salt("stage-column").auto_shrink([false, false]).show(
+            ui,
+            |ui| {
+                looks(ui, state, actions_ref);
+                ui.add_space(vizz_design::space::SECTION);
+                column(ui, registry, state, actions_ref);
+            },
+        );
+    });
     actions
 }
 
-/// A section rule: a small caps label with a hairline running to the right
-/// edge. Cheap, and it turns a flat stack of rows into three named regions
-/// you can find without reading them.
+/// The looks, as pictures in a row, in the place Build has them.
+fn looks(ui: &mut egui::Ui, state: &PerformanceState<'_>, actions: &mut PerformanceActions) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(ui.spacing().interact_size.y);
+        heading(ui, "Looks", "press one, or its number");
+    });
+    ui.add_space(vizz_design::space::GAP);
+    let tiles = Tiles {
+        midi: state.midi,
+        current: state.preset_current,
+        thumb_revision: state.thumb_revision,
+        pads: &state.grid.names,
+        size: crate::desk::TILE,
+        hint: "recall",
+    };
+    crate::desk::look_tiles(ui, &tiles, state.presets, actions);
+}
+
+/// Beside the picture: the moments, the show that runs itself, and More.
+fn column(
+    ui: &mut egui::Ui,
+    registry: &ParamRegistry,
+    state: &PerformanceState<'_>,
+    actions: &mut PerformanceActions,
+) {
+    let width = ui.available_width();
+    heading(ui, "Hold for a moment", "");
+    punch_row(ui, registry, state, actions);
+    ui.add_space(vizz_design::space::SECTION);
+
+    let mut auto = crate::grid_view::GridActions::default();
+    let filled = state.grid.names.iter().any(Option::is_some);
+    // With More open the grid's own switch is on screen, beside the rate it
+    // runs at, and two of one switch is one too many.
+    if !state.more {
+        heading(ui, "Change scenes for me", "");
+        if filled || state.grid.autopilot {
+            crate::grid_view::autopilot_toggle(ui, state.grid, &mut auto);
+            note(ui, &format!("The next scene every {}, in time with the music.", bars(state.grid.bars)));
+        } else {
+            note(ui, "Store some scenes first. They are under More.");
+        }
+        ui.add_space(vizz_design::space::SECTION);
+    }
+
+    let (word, hint) = if state.more {
+        ("Less", "put these away")
+    } else {
+        ("More", "scenes, the set list, flat layers, gravity and MIDI")
+    };
+    let more = ui
+        .add(
+            egui::Button::new(egui::RichText::new(word).size(14.0))
+                .selected(state.more)
+                .min_size(vec2(width, 28.0)),
+        )
+        .on_hover_text(hint);
+    if more.clicked() {
+        actions.more = Some(!state.more);
+    }
+    if !state.more {
+        note(ui, "Scenes, set list, flat layers, gravity and MIDI.");
+        actions.grid = auto;
+        return;
+    }
+    ui.add_space(vizz_design::space::SECTION);
+
+    // The set list first: it says what every pad under it means.
+    egui::ScrollArea::vertical()
+        .id_salt("stage-set-list")
+        .max_height(SET_LIST_H)
+        .show(ui, |ui| deck_row(ui, state, actions));
+    ui.add_space(vizz_design::space::INSET);
+    heading(ui, "Scenes", "blend from one to the next");
+    let mut scenes = state.grid.clone();
+    scenes.width = Some(width);
+    actions.grid = crate::grid_view::draw(ui, &scenes);
+    ui.add_space(vizz_design::space::SECTION);
+    if layer_strip(ui, registry, width) {
+        ui.add_space(vizz_design::space::SECTION);
+    }
+    if let Some(gravity) = state.gravity {
+        heading(ui, "Gravity", "pull and push, blended");
+        // Sixteen empty pads say nothing, and hiding them would hide the
+        // only way to fill one. So: one button until there is a first.
+        if gravity.names.iter().all(Option::is_none) {
+            gravity_ghost(ui, actions);
+        } else {
+            let mut bounded = gravity.clone();
+            bounded.width = Some(width);
+            actions.gravity = crate::grid_view::draw_with_id(ui, &bounded, "gravity-grid");
+        }
+    }
+}
+
+fn bars(n: f32) -> String {
+    let n = (n * 100.0).round() / 100.0;
+    if n == 1.0 { "bar".into() } else { format!("{n} bars") }
+}
+
+/// What a part of the screen is, and in a few words what it does.
+fn heading(ui: &mut egui::Ui, title: &str, tail: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).size(vizz_design::text::BODY).strong().color(INK));
+        if !tail.is_empty() {
+            ui.label(egui::RichText::new(tail).size(vizz_design::text::CAPTION).color(INK_3));
+        }
+    });
+}
+
+fn note(ui: &mut egui::Ui, words: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(words).size(12.0).color(INK_3)).wrap());
+}
+
+/// The faders' name, how many there are, and how to choose one. The count
+/// is here because this is where you are looking when there are too many.
+fn fader_caption(ui: &mut egui::Ui, macros: &Macros, actions: &mut PerformanceActions) {
+    ui.horizontal(|ui| {
+        heading(ui, "Your faders", "");
+        let count = macros.count();
+        let step = |ui: &mut egui::Ui, sign: &str, can: bool, hint: String| {
+            let sign = egui::RichText::new(sign).size(12.0).color(INK_3);
+            ui.add_enabled(can, egui::Button::new(sign).small()).on_hover_text(hint).clicked()
+        };
+        let fewer = "one fewer fader: the one on the end goes".to_string();
+        if step(ui, "−", count > vizz_mod::perform::MACRO_MIN, fewer) {
+            actions.fader_count_changed = Some(false);
+        }
+        ui.label(egui::RichText::new(count.to_string()).size(12.0).monospace().color(INK_3));
+        let most = vizz_mod::perform::MACRO_MAX;
+        if step(ui, "+", count < most, format!("one more fader, up to {most}")) {
+            actions.fader_count_changed = Some(true);
+        }
+        if ui.available_width() > 420.0 {
+            ui.label(
+                egui::RichText::new(
+                    "press a name to change it, a value to make it move, right-click to reset",
+                )
+                .size(vizz_design::text::CAPTION)
+                .color(INK_3),
+            );
+        }
+    });
+}
+
 /// The gravity row before anything has been put in it.
 ///
 /// One line: what the layer is, and a button that captures the current
@@ -915,92 +529,23 @@ pub fn draw(
 /// this exists only to get past the empty state, which previously had
 /// no exit at all from any screen.
 fn gravity_ghost(ui: &mut egui::Ui, actions: &mut PerformanceActions) {
-    ui.horizontal(|ui| {
-        if ui
-            .add(
-                egui::Button::new(
-                    egui::RichText::new("capture gravity into pad 1")
-                        .size(13.0)
-                        .color(INK),
-                )
-                .min_size(vec2(0.0, 28.0))
-                .fill(vizz_design::surface::RAISED)
-                .stroke(egui::Stroke::new(1.0, vizz_design::surface::EDGE)),
-            )
-            .on_hover_text(
-                "store the attract/repel settings you have now as gravity 1 — \
-                 the full sixteen-pad row appears once a pad is filled",
-            )
-            .clicked()
-        {
-            actions.gravity.store = Some(0);
-        }
-        ui.label(
-            egui::RichText::new(
-                "the attract / repel layer — shape it in the panel's gravity group, then capture it here",
-            )
-            .size(12.0)
-            .color(INK_3),
-        );
-    });
-}
-
-fn section(ui: &mut egui::Ui, title: &str) {
-    // "SCENES · blend": the tail says how the row plays, in the fainter
-    // ink. A recall lands at once and a pad blends, and the rule is the
-    // one line every glance at the row passes over.
-    let (title, tail) = title
-        .split_once(" · ")
-        .map_or((title, None), |(t, tail)| (t, Some(tail)));
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(title)
-                .size(10.5)
-                .color(INK_3)
-                .strong()
-                .monospace(),
-        );
-        if let Some(tail) = tail {
-            ui.label(
-                egui::RichText::new(tail)
-                    .size(10.5)
-                    .color(vizz_design::ink::FAINT)
-                    .monospace(),
-            );
-        }
-        let rect = ui.available_rect_before_wrap();
-        let y = rect.center().y;
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.left() + 4.0, y),
-                egui::pos2(rect.right(), y),
-            ],
-            egui::Stroke::new(1.0, vizz_design::surface::HAIRLINE),
-        );
-    });
-    ui.add_space(4.0);
+    let store = egui::Button::new(
+        egui::RichText::new("Keep this gravity as pad 1").size(13.0).color(INK),
+    )
+    .min_size(vec2(0.0, 28.0));
+    if ui
+        .add(store)
+        .on_hover_text("the full sixteen pads appear once the first is filled")
+        .clicked()
+    {
+        actions.gravity.store = Some(0);
+    }
+    note(ui, "Set the pull and push in Build, under Shape, then keep it here.");
 }
 
 /// The address a deck chip binds to. Bindings name a parameter by address
 /// rather than by id, since they outlive the process.
 const DECK_SELECT: &str = "/deck/select";
-
-/// A preset tile, 16:9 because the picture on it is.
-///
-/// Wide enough that a name is readable across a table and small enough
-/// that four fit a desk column — which is what makes the block a *grid*
-/// you scan rather than a list you read.
-const TILE_W: f32 = 92.0;
-const TILE_H: f32 = 52.0;
-/// The gap between tiles, and between rows of them.
-const TILE_GAP: f32 = 4.0;
-/// How many rows of tiles the block shows before it scrolls, on a window
-/// with room for them. Two, and not by taste — see [`block_cap`].
-const PRESET_ROWS_SHOWN: f32 = 2.0;
-/// And on one without: a row and a quarter, so the cut row says there is
-/// more without costing a second one. See [`block_cap`] for where the
-/// number comes from — it is measured, not chosen.
-const PRESET_ROWS_CRAMPED: f32 = 1.25;
 
 /// Longest deck name a chip will show before it starts shrinking. Wide
 /// enough for a song title, narrow enough that eight of them fit a row.
@@ -1032,11 +577,10 @@ fn deck_row(ui: &mut egui::Ui, state: &PerformanceState<'_>, actions: &mut Perfo
         // a rule costs eighteen points, and at 1280x720 that was enough
         // to stand the preset tiles down.
         ui.label(
-            egui::RichText::new("SET LIST")
-                .size(10.5)
+            egui::RichText::new("Set list")
+                .size(vizz_design::text::BODY)
                 .strong()
-                .monospace()
-                .color(INK_3),
+                .color(INK),
         )
         .on_hover_text("one page of pads per song — right-click a chip to rename, duplicate or delete it");
         ui.add_space(6.0);
@@ -1340,137 +884,6 @@ fn deck_rename_row(
             ui.data_mut(|d| d.insert_temp(editing_id, (index, text.clone())));
         }
     });
-}
-
-/// Preset tiles: a picture of each look, grouped by what it was built on.
-///
-/// `width` is the column's, and has to be passed in — see
-/// [`column_width`]. Bounded in height as well, because a library is no
-/// longer necessarily a handful: installing a set puts a hundred and
-/// sixty looks in it, and a wrapped grid of that many is taller than the
-/// screen. Scrolling keeps every one of them reachable while the block
-/// stays the size the layout budgeted for it.
-///
-/// **Why pictures.** A preset is a list of numbers under a name somebody
-/// typed at 2am, and by the next gig the name is a guess. Recognition
-/// beats recall, and the only thing that reliably says what a look is,
-/// is the look. Each tile carries what was on the master when the look
-/// was saved or last fired — see [`vizz_mod::thumb`].
-///
-/// **Why groups.** A library sorted by name puts a scan between two
-/// attractors. Grouped by family — clouds, shapes, attractors, built-ins
-/// — it matches how a set is actually built, and unlike a per-file
-/// grouping it survives a night of loading files without turning into
-/// nine groups of one. The heading is dropped entirely when there is
-/// only one family, because a heading over the whole list says nothing.
-///
-/// The slot number stays on every tile: it is what `/preset/recall` and
-/// therefore a MIDI button addresses. Grouping changes where a look sits
-/// on screen, never what fires it.
-fn preset_row(
-    ui: &mut egui::Ui,
-    state: &PerformanceState<'_>,
-    actions: &mut PerformanceActions,
-    width: f32,
-    full_h: f32,
-) {
-    let present: Vec<vizz_mod::preset::Family> = vizz_mod::preset::Family::ALL
-        .iter()
-        .copied()
-        .filter(|f| state.presets.iter().any(|p| entry_family(p) == *f))
-        .collect();
-    let tiles = Tiles {
-        midi: state.midi,
-        current: state.preset_current,
-        thumb_revision: state.thumb_revision,
-        pads: &state.grid.names,
-        size: vec2(TILE_W, TILE_H),
-        hint: "recall",
-    };
-    // One family is not a grouping, it is a caption on the whole list. A
-    // fresh install has only built-ins.
-    let headed = present.len() > 1;
-    // Last frame's content height, because this frame's is not knowable
-    // before laying it out and the block has to be *given* a height.
-    //
-    // A `ScrollArea` sizes itself from the space its parent has left, and
-    // this column is an explicitly allocated zero-height region — the
-    // only form that stops the layer strip and the gravity grid reading
-    // the parent's width. Zero height means the scroll area asked for
-    // room and was told there was none, so `max_height` never applied and
-    // the block was whatever egui's floor happened to be: measured at 64
-    // points, a row and a half however many rows were asked for.
-    //
-    // Measured rather than modelled, because the content is a wrapped
-    // flow of tiles and headings, and any formula for its height would be
-    // a second implementation of egui's wrapping — wrong in exactly the
-    // cases that matter. One frame late is the same trade `StandDown` and
-    // the scene block already make further down.
-    let id = ui.make_persistent_id("preset-block-h");
-    let measured: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    let want = measured.max(TILE_H + TILE_GAP).min(block_cap(full_h));
-    ui.allocate_ui_with_layout(
-        vec2(width, want),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            ui.set_max_width(width);
-            let out = egui::ScrollArea::vertical()
-                .max_height(want)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.set_max_width(width);
-                    ui.spacing_mut().item_spacing = vec2(TILE_GAP, TILE_GAP);
-                    // One wrapped flow, headings and all.
-                    //
-                    // A heading on its own line is easier to scan and
-                    // costs a row of the desk each — four families would
-                    // spend sixty points on four words, in a block the
-                    // faders can only spare about a hundred. Measured:
-                    // stacked headings starved them, and the desk answers
-                    // that by standing punch, layers and presets down
-                    // together. A heading that flows with the tiles it
-                    // labels costs nothing and still puts the word where
-                    // the group starts.
-                    ui.horizontal_wrapped(|ui| {
-                        for family in present {
-                            if headed {
-                                ui.label(
-                                    egui::RichText::new(family.label())
-                                        .size(9.0)
-                                        .monospace()
-                                        .color(family_tint(family)),
-                                );
-                            }
-                            for (i, entry) in state.presets.iter().enumerate() {
-                                if entry_family(entry) != family {
-                                    continue;
-                                }
-                                preset_tile(ui, &tiles, actions, i, entry, family);
-                            }
-                        }
-                    });
-                });
-            ui.data_mut(|d| d.insert_temp(id, out.content_size.y));
-        },
-    );
-}
-
-/// The most room the tile block may take, by window height.
-///
-/// Not a taste decision. The desk stands its entire upper half down —
-/// punch, layers and presets together — the moment what is left cannot
-/// hold the faders, so a block that asked for more would take punch and
-/// layers off the screen with it rather than simply scrolling.
-///
-/// Measured on a 1440x900 window carrying a deck row and both grids: the
-/// faders have about 140 points of slack over the row of text buttons
-/// this replaced, and two rows of tiles spend 112 of it. On 1280x720
-/// there is room for one row and a glimpse of the next. Fewer looks on
-/// screen than the text row showed, and more of them *recognised* —
-/// which is the trade the tile is for, and why the block scrolls.
-fn block_cap(full_h: f32) -> f32 {
-    let rows = if full_h >= SHORT_WINDOW { PRESET_ROWS_SHOWN } else { PRESET_ROWS_CRAMPED };
-    rows * (TILE_H + TILE_GAP)
 }
 
 /// A whole starting layer, not one field.
@@ -1833,23 +1246,30 @@ fn punch_row(
     state: &PerformanceState<'_>,
     actions: &mut PerformanceActions,
 ) {
-    const PUNCH: &[(&str, &str, &str)] = &[
-        ("/punch/flash", "FLASH", "white out while held · Space does the same"),
-        ("/punch/strobe", "STROBE", "beat-synced strobe while held"),
-        ("/punch/black", "BLACK", "black out while held"),
-        ("/punch/freeze", "FREEZE", "hold the picture while held"),
-        ("/punch/invert", "INVERT", "invert the picture while held"),
+    const PUNCH: &[(&str, &str, &str, &str)] = &[
+        ("/punch/flash", "Flash", "Space", "white out while held"),
+        ("/punch/strobe", "Strobe", "S", "a strobe on the beat while held"),
+        ("/punch/black", "Black", "B", "black out while held"),
+        ("/punch/freeze", "Freeze", "F", "hold the picture while held"),
+        ("/punch/invert", "Invert", "I", "invert the picture while held"),
     ];
+    // One row of five wherever a finger still fits, and big enough to hit
+    // without looking.
+    let gap = ui.spacing().item_spacing.x;
+    let each = ((ui.available_width() - gap * 4.0) / 5.0).clamp(56.0, 110.0);
     ui.horizontal(|ui| {
-        for (addr, label, hint) in PUNCH {
-            punch_button(ui, registry, state, actions, addr, label, hint);
+        for (addr, label, key, hint) in PUNCH {
+            punch_button(ui, registry, state, actions, addr, (label, key), hint, each);
         }
+    });
+    ui.horizontal(|ui| {
         // The strobe's division lives beside the buttons it shapes. It is
         // transport — the panel's parameter list hides it — so this is
         // its home.
         if let Some(id) = registry.id("/punch/strobe_div") {
             let def = &registry.defs()[id.index()];
             let mut div = registry.target(id);
+            ui.label(egui::RichText::new("Strobe every").size(12.0).color(INK_3));
             if ui
                 .add(
                     egui::DragValue::new(&mut div)
@@ -1918,7 +1338,7 @@ fn layer_strip(ui: &mut egui::Ui, registry: &ParamRegistry, width: f32) -> bool 
         if first > def.max {
             return false;
         }
-        section(ui, "LAYERS");
+        heading(ui, "Layers", "flat shapes over the picture");
         ui.horizontal(|ui| {
             let name = def.label_for(first).unwrap_or("a layer");
             if ui
@@ -1935,16 +1355,11 @@ fn layer_strip(ui: &mut egui::Ui, registry: &ParamRegistry, width: f32) -> bool 
             {
                 start_first_layer(registry, ids, first);
             }
-            ui.label(
-                egui::RichText::new("flat shapes over the point field")
-                    .size(11.0)
-                    .color(INK_4),
-            );
         });
         return true;
     }
 
-    section(ui, "LAYERS");
+    heading(ui, "Layers", "flat shapes over the picture");
     // How many layers fit on a line at this width.
     //
     // A layer is a swatch, a kind, a blend mode and two numbers — about
@@ -2099,8 +1514,9 @@ fn punch_button(
     state: &PerformanceState<'_>,
     actions: &mut PerformanceActions,
     addr: &str,
-    label: &str,
+    (label, key): (&str, &str),
     hint: &str,
+    width: f32,
 ) {
     let Some(id) = registry.id(addr) else { return };
     let def = &registry.defs()[id.index()];
@@ -2123,7 +1539,7 @@ fn punch_button(
     let response = ui
         .add(
             egui::Button::new(egui::RichText::new(label).size(13.0).strong().color(ink))
-                .min_size(vec2(86.0, 34.0))
+                .min_size(vec2(width, 48.0))
                 .fill(fill)
                 .stroke(egui::Stroke::new(1.0, vizz_design::surface::EDGE)),
         )
@@ -2143,6 +1559,14 @@ fn punch_button(
                 None => format!("{hint}{state_note}"),
             }
         });
+    // The key that does the same, on the button and not only in a list.
+    ui.painter().text(
+        response.rect.center_bottom() - vec2(0.0, 4.0),
+        egui::Align2::CENTER_BOTTOM,
+        key,
+        egui::FontId::proportional(10.0),
+        if lit || waiting { ink } else { INK_3 },
+    );
     if is_latched {
         // A rim round the whole button and the corner pip: a latched
         // punch stays on when you let go, and a 6x6 pip alone was too
@@ -2260,180 +1684,204 @@ fn status_strip(
             ui.label(egui::RichText::new("no outputs").size(13.0).color(WARN));
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // The way back to the picture. Lit while it is on: a toggle
-            // whose state you cannot see is a toggle you press twice.
-            let peeking = ui.ctx().data_mut(|d| *d.get_temp_mut_or(peek_id(), false));
-            let peek = ui.add(egui::Button::new(
-                egui::RichText::new("view")
-                    .size(13.0)
-                    .color(if peeking { crate::theme::CURRENT } else { INK_2 }),
-            ));
-            if peek
-                .on_hover_text(
-                    "stand the controls aside and watch the output  (V)\n\
-                     the punch, scene and preset rows come back when you switch it off",
-                )
-                .clicked()
-                // Not while typing: a "v" in a pad's new name used to hide
-                // the rename row mid-word.
-                || (!ui.ctx().egui_wants_keyboard_input()
-                    && ui.ctx().input(|i| i.key_pressed(egui::Key::V)))
-            {
-                ui.ctx().data_mut(|d| d.insert_temp(peek_id(), !peeking));
-            }
-            ui.add_space(12.0);
-
-            // Frame health. Fixed width so the row does not twitch as the
-            // number changes width, and coloured because at a glance you
-            // need "is it fine", not a percentile.
-            let (r, _) = ui.allocate_exact_size(vec2(64.0, 18.0), Sense::hover());
-            ui.painter().text(
-                r.right_center(),
-                egui::Align2::RIGHT_CENTER,
-                format!("{:.0} fps", state.fps),
-                egui::FontId::proportional(15.0),
-                if state.over_budget { WARN } else { INK },
-            );
-            ui.add_space(16.0);
-
-            if ui
-                .add(egui::Button::new(
-                    egui::RichText::new(crate::panel::tap_label(state.audio.tap_count))
-                        .size(13.0)
-                        .color(INK),
-                ))
-                .on_hover_text("tap the beat — three taps set the tempo and switch auto off  ·  T on the keyboard")
-                .clicked()
-            {
-                actions.tapped = true;
-            }
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(format!("{:.1} bpm", state.bpm))
-                    .size(15.0)
-                    .color(INK),
-            )
-            // Where the tempo comes from, and where to change that. The
-            // MIDI-clock switch lives in the panel's audio section, and
-            // naming it here is the difference between a feature that
-            // exists and one anybody finds.
-            .on_hover_text(if state.audio.clock_midi {
-                "following MIDI clock — panel ▸ audio ▸ midi clock to go back to the internal one"
-            } else if state.audio.auto_bpm {
-                "detected from the audio — tap to override, or panel ▸ audio ▸ auto to switch it off"
-            } else {
-                "internal clock — tap to set it, or panel ▸ audio ▸ midi clock to follow your mixer"
+        if width >= ONE_LINE {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                health(ui, registry, state, actions);
             });
-            // The source, as a badge beside the number: MIDI when the
-            // clock is followed, AUTO when detection drives it, and a
-            // question mark on either when it is set but not actually
-            // steering — no ticks arriving, or a detection too unsure
-            // to be trusted, with the clock coasting on its last tempo.
-            // The internal clock gets nothing: it is the state that
-            // needs no explaining.
-            let sure = state.audio.confidence >= vizz_audio::MIN_CONFIDENCE;
-            let source = match (state.audio.clock_midi, state.audio.clock_ticking, state.audio.auto_bpm) {
-                (true, true, _) => Some(("MIDI", LIVE, "following MIDI clock from the controller")),
-                (true, false, _) => Some((
-                    "MIDI?",
-                    WARN,
-                    "set to follow MIDI clock, but no ticks are arriving — running free on the last tempo",
-                )),
-                (false, _, true) if sure => Some(("AUTO", LIVE, "the tempo is detected from the audio")),
-                (false, _, true) => Some((
-                    "AUTO?",
-                    WARN,
-                    "auto is on but the detection is not sure — the clock is coasting on its last tempo; tap to set it",
-                )),
-                _ => None,
-            };
-            if let Some((badge, ink, hover)) = source {
-                ui.label(
-                    egui::RichText::new(badge)
-                        .size(10.5)
-                        .strong()
-                        .monospace()
-                        .color(ink),
-                )
-                .on_hover_text(hover);
-            }
-            // Recording, both ways round. This chip used to appear only
-            // once a take was already running, which made it a stop
-            // button wearing a record button's name: the only way to
-            // *start* was to leave this screen, open the panel and
-            // expand a setup section that is collapsed by default. A
-            // take you cannot begin from the screen you play on is a
-            // take that does not get begun.
-            if let Some(id) = registry.id("/record/active") {
-                let (text, fill, ink, hover) = match (&state.recording, state.record_countdown) {
-                    (Some(rec), _) => (
-                        format!(
-                            "REC {}:{:02} · {}f{}",
-                            rec.secs / 60,
-                            rec.secs % 60,
-                            rec.frames,
-                            if rec.dropped > 0 {
-                                format!(" · {} dropped", rec.dropped)
-                            } else {
-                                String::new()
-                            }
-                        ),
-                        vizz_design::accent::REC,
-                        vizz_design::accent::ON_REC,
-                        "recording the master — click to stop",
-                    ),
-                    // A countdown is the parameter already on and no
-                    // frames yet: said as such, and the click cancels
-                    // it. The chip used to ignore the parameter, so a
-                    // countdown could only be stopped from the panel.
-                    (None, Some(left)) => (
-                        format!("REC in {left}…"),
-                        vizz_design::accent::REC_BED,
-                        INK,
-                        "counting down to the take — click to cancel",
-                    ),
-                    // Idle sits dark with the word in a dimmed red, so it
-                    // reads as armed-and-waiting rather than as another
-                    // status light, and cannot be mistaken at a glance
-                    // for a take in progress.
-                    (None, None) => (
-                        "REC".to_string(),
-                        vizz_design::accent::REC_BED,
-                        vizz_design::accent::REC_INK,
-                        "record the master as an image sequence — click to start · the panel's recording section sets the format and rate",
-                    ),
-                };
-                let chip = ui.add(
-                    egui::Button::new(egui::RichText::new(text).size(13.0).strong().color(ink))
-                        .fill(fill),
-                );
-                if chip.on_hover_text(hover).clicked() {
-                    // Reads the parameter, as the panel's button does:
-                    // during a countdown it is already on, and the
-                    // click has to be the cancel.
-                    let on = registry.target(id) >= 0.5;
-                    registry.set(id, if on { 0.0 } else { 1.0 });
-                }
-            }
-            // Beat indicator: brightest on the downbeat, so tempo is
-            // visible without reading a number.
-            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            let glow = (1.0 - state.bar_phase * 4.0).clamp(0.0, 1.0);
-            ui.painter().circle_filled(
-                r.center(),
-                7.5,
-                Color32::from_rgb(
-                    (64.0 + 191.0 * glow) as u8,
-                    (64.0 + 156.0 * glow) as u8,
-                    (78.0 + 30.0 * glow) as u8,
-                ),
-            );
-        });
+        }
     });
+    // Too narrow for both ends of one line, so the second end has its own.
+    if width < ONE_LINE {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                health(ui, registry, state, actions);
+            });
+        });
+    }
 
     let reacting = state.graph.is_some_and(vizz_mod::shapes::reacting);
     audio_strip(ui, state.audio, reacting, actions, width);
+}
+
+/// Under this the top line is two.
+const ONE_LINE: f32 = 780.0;
+
+/// The far end of the top line, right to left: the picture on its own, the
+/// frame rate, the tempo, the recording and the beat.
+fn health(
+    ui: &mut egui::Ui,
+    registry: &ParamRegistry,
+    state: &PerformanceState<'_>,
+    actions: &mut PerformanceActions,
+) {
+    // The way back to the picture. Lit while it is on: a toggle
+    // whose state you cannot see is a toggle you press twice.
+    let peeking = ui.ctx().data_mut(|d| *d.get_temp_mut_or(peek_id(), false));
+    let peek = ui.add(egui::Button::new(
+        egui::RichText::new("view")
+            .size(13.0)
+            .color(if peeking { crate::theme::CURRENT } else { INK_2 }),
+    ));
+    if peek
+        .on_hover_text(
+            "stand the controls aside and watch the output  (V)\n\
+             the punch, scene and preset rows come back when you switch it off",
+        )
+        .clicked()
+        // Not while typing: a "v" in a pad's new name used to hide
+        // the rename row mid-word.
+        || (!ui.ctx().egui_wants_keyboard_input()
+            && ui.ctx().input(|i| i.key_pressed(egui::Key::V)))
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(peek_id(), !peeking));
+    }
+    ui.add_space(12.0);
+
+    // Frame health. Fixed width so the row does not twitch as the
+    // number changes width, and coloured because at a glance you
+    // need "is it fine", not a percentile.
+    let (r, _) = ui.allocate_exact_size(vec2(64.0, 18.0), Sense::hover());
+    ui.painter().text(
+        r.right_center(),
+        egui::Align2::RIGHT_CENTER,
+        format!("{:.0} fps", state.fps),
+        egui::FontId::proportional(15.0),
+        if state.over_budget { WARN } else { INK },
+    );
+    ui.add_space(16.0);
+
+    if ui
+        .add(egui::Button::new(
+            egui::RichText::new(crate::panel::tap_label(state.audio.tap_count))
+                .size(13.0)
+                .color(INK),
+        ))
+        .on_hover_text("tap the beat — three taps set the tempo and switch auto off  ·  T on the keyboard")
+        .clicked()
+    {
+        actions.tapped = true;
+    }
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(format!("{:.1} bpm", state.bpm))
+            .size(15.0)
+            .color(INK),
+    )
+    // Where the tempo comes from, and where to change that. The
+    // MIDI-clock switch lives in the panel's audio section, and
+    // naming it here is the difference between a feature that
+    // exists and one anybody finds.
+    .on_hover_text(if state.audio.clock_midi {
+        "following MIDI clock — panel ▸ audio ▸ midi clock to go back to the internal one"
+    } else if state.audio.auto_bpm {
+        "detected from the audio — tap to override, or panel ▸ audio ▸ auto to switch it off"
+    } else {
+        "internal clock — tap to set it, or panel ▸ audio ▸ midi clock to follow your mixer"
+    });
+    // The source, as a badge beside the number: MIDI when the
+    // clock is followed, AUTO when detection drives it, and a
+    // question mark on either when it is set but not actually
+    // steering — no ticks arriving, or a detection too unsure
+    // to be trusted, with the clock coasting on its last tempo.
+    // The internal clock gets nothing: it is the state that
+    // needs no explaining.
+    let sure = state.audio.confidence >= vizz_audio::MIN_CONFIDENCE;
+    let source = match (state.audio.clock_midi, state.audio.clock_ticking, state.audio.auto_bpm) {
+        (true, true, _) => Some(("MIDI", LIVE, "following MIDI clock from the controller")),
+        (true, false, _) => Some((
+            "MIDI?",
+            WARN,
+            "set to follow MIDI clock, but no ticks are arriving — running free on the last tempo",
+        )),
+        (false, _, true) if sure => Some(("AUTO", LIVE, "the tempo is detected from the audio")),
+        (false, _, true) => Some((
+            "AUTO?",
+            WARN,
+            "auto is on but the detection is not sure — the clock is coasting on its last tempo; tap to set it",
+        )),
+        _ => None,
+    };
+    if let Some((badge, ink, hover)) = source {
+        ui.label(
+            egui::RichText::new(badge)
+                .size(10.5)
+                .strong()
+                .monospace()
+                .color(ink),
+        )
+        .on_hover_text(hover);
+    }
+    // Recording, both ways round. This chip used to appear only
+    // once a take was already running, which made it a stop
+    // button wearing a record button's name: the only way to
+    // *start* was to leave this screen, open the panel and
+    // expand a setup section that is collapsed by default. A
+    // take you cannot begin from the screen you play on is a
+    // take that does not get begun.
+    if let Some(id) = registry.id("/record/active") {
+        let (text, fill, ink, hover) = match (&state.recording, state.record_countdown) {
+            (Some(rec), _) => (
+                format!(
+                    "REC {}:{:02} · {}f{}",
+                    rec.secs / 60,
+                    rec.secs % 60,
+                    rec.frames,
+                    if rec.dropped > 0 {
+                        format!(" · {} dropped", rec.dropped)
+                    } else {
+                        String::new()
+                    }
+                ),
+                vizz_design::accent::REC,
+                vizz_design::accent::ON_REC,
+                "recording the master — click to stop",
+            ),
+            // A countdown is the parameter already on and no
+            // frames yet: said as such, and the click cancels
+            // it. The chip used to ignore the parameter, so a
+            // countdown could only be stopped from the panel.
+            (None, Some(left)) => (
+                format!("REC in {left}…"),
+                vizz_design::accent::REC_BED,
+                INK,
+                "counting down to the take — click to cancel",
+            ),
+            // Idle sits dark with the word in a dimmed red, so it
+            // reads as armed-and-waiting rather than as another
+            // status light, and cannot be mistaken at a glance
+            // for a take in progress.
+            (None, None) => (
+                "REC".to_string(),
+                vizz_design::accent::REC_BED,
+                vizz_design::accent::REC_INK,
+                "record the master as an image sequence — click to start · the panel's recording section sets the format and rate",
+            ),
+        };
+        let chip = ui.add(
+            egui::Button::new(egui::RichText::new(text).size(13.0).strong().color(ink))
+                .fill(fill),
+        );
+        if chip.on_hover_text(hover).clicked() {
+            // Reads the parameter, as the panel's button does:
+            // during a countdown it is already on, and the
+            // click has to be the cancel.
+            let on = registry.target(id) >= 0.5;
+            registry.set(id, if on { 0.0 } else { 1.0 });
+        }
+    }
+    // Beat indicator: brightest on the downbeat, so tempo is
+    // visible without reading a number.
+    let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+    let glow = (1.0 - state.bar_phase * 4.0).clamp(0.0, 1.0);
+    ui.painter().circle_filled(
+        r.center(),
+        7.5,
+        Color32::from_rgb(
+            (64.0 + 191.0 * glow) as u8,
+            (64.0 + 156.0 * glow) as u8,
+            (78.0 + 30.0 * glow) as u8,
+        ),
+    );
 }
 
 /// Audio across the full width, labelled.
@@ -2966,13 +2414,16 @@ fn midi_chip(
     actions: &mut PerformanceActions,
     addr: &str,
 ) {
-    if !state.midi.available {
+    let learning = state.midi.learning(addr);
+    let bound = state.midi.map.source_for(addr);
+    // Binding is setting up, so the offer is under More. What is bound, or
+    // waiting to be, is said wherever it is.
+    if !state.midi.available || (!state.more && !learning && bound.is_none()) {
         // Keep the row's height so faders with and without MIDI line up.
         ui.label(egui::RichText::new(" ").size(11.0));
         return;
     }
-    let learning = state.midi.learning(addr);
-    match state.midi.map.source_for(addr) {
+    match bound {
         Some(source) => {
             if ui
                 .add(
@@ -3757,8 +3208,8 @@ mod tests {
 
         // Normally the stacked rows are there, and so is the way in.
         let text = render(&mut macros, &reg);
-        assert!(text.contains("SCENES"), "the scene grid is missing: {text}");
-        assert!(text.contains("PUNCH"), "the punch row is missing: {text}");
+        assert!(text.contains("Scenes"), "the scene grid is missing: {text}");
+        assert!(text.contains("Hold for a moment"), "the punch row is missing: {text}");
         assert!(
             text.contains("view"),
             "no way to see the output from the performance screen: {text}"
@@ -3767,9 +3218,9 @@ mod tests {
         // Peeking: the rows that cover the picture stand down, and the
         // two a hand is on stay.
         let text = render_peeking(&mut macros, &reg);
-        assert!(!text.contains("SCENES"), "the scene grid still covers the output: {text}");
-        assert!(!text.contains("PUNCH"), "the punch row still covers the output: {text}");
-        assert!(!text.contains("PRESETS"), "the preset row still covers the output: {text}");
+        assert!(!text.contains("Scenes"), "the scene grid still covers the output: {text}");
+        assert!(!text.contains("Hold for a moment"), "the punch row still covers the output: {text}");
+        assert!(!text.contains("Looks"), "the preset row still covers the output: {text}");
         // The faders stay — checking the output is something you do
         // while playing, not instead of it.
         assert!(text.contains("size"), "the faders went with everything else: {text}");
@@ -3788,6 +3239,9 @@ mod tests {
     }
 
     thread_local! {
+        /// Whether the shared harness opens "More". It does, so a test
+        /// that wants the calm screen has to say so.
+        static SHEET_MORE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
         /// Set by [`render_peeking`] so the harness can put the context
         /// into the peeking state before the layout reads it.
         static RENDER_PEEK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3853,7 +3307,7 @@ mod tests {
         // Wide: everything is still there, because nothing had to stand
         // down to make room for the picture.
         let text = render_at(&mut macros, &reg, &MidiView::default(), None, None, 1440.0);
-        for want in ["SCENES", "PUNCH", "FADERS", "size"] {
+        for want in ["Scenes", "Hold for a moment", "Your faders", "size"] {
             assert!(text.contains(want), "{want} went missing on a wide window: {text}");
         }
 
@@ -3875,7 +3329,7 @@ mod tests {
             None,
             vec2(900.0, 1000.0),
         );
-        assert!(text.contains("SCENES"), "the narrow layout lost the grid: {text}");
+        assert!(text.contains("Scenes"), "the narrow layout lost the grid: {text}");
         // The fader block is asserted by its caption, not by a fader's
         // name. At narrow widths the three label lines under each fader
         // are starved by everything stacked above them and fall outside
@@ -3883,7 +3337,7 @@ mod tests {
         // is its own problem and not the width fallback under test here.
         // Asserting a name would be asserting that bug instead of this
         // one, and would go on failing after this one was fixed.
-        assert!(text.contains("FADERS"), "the narrow layout lost the desk: {text}");
+        assert!(text.contains("Your faders"), "the narrow layout lost the desk: {text}");
     }
 
 
@@ -3901,7 +3355,7 @@ mod tests {
 
         let text = render(&mut macros, &reg);
         assert!(
-            text.contains("FADERS"),
+            text.contains("Your faders"),
             "the desk lost its caption: {text}"
         );
         // The count is shown, not only implied by counting faders.
@@ -4009,6 +3463,7 @@ mod tests {
         let grid = crate::grid_view::GridView::default();
         let midi = MidiView::default();
         let state = PerformanceState {
+            more: SHEET_MORE.with(std::cell::Cell::get),
             project: "Show 1",
             record_countdown: None,
             decks: &[],
@@ -4127,6 +3582,7 @@ mod tests {
                          macros: &mut Macros|
          -> (PerformanceActions, Vec<(String, egui::Rect)>) {
             let state = PerformanceState {
+                more: SHEET_MORE.with(std::cell::Cell::get),
                 project: "Show 1",
                 record_countdown: None,
             decks: &[],
@@ -4288,6 +3744,7 @@ mod tests {
                          macros: &mut Macros|
          -> Vec<(String, egui::Pos2)> {
             let state = PerformanceState {
+                more: SHEET_MORE.with(std::cell::Cell::get),
                 project: "Show 1",
                 record_countdown: None,
             decks: &[],
@@ -4386,12 +3843,7 @@ mod tests {
         }
     }
 
-    /// A library spanning three families.
-    ///
-    /// Three rather than all five: the block is capped at three headings
-    /// on a 1440x900 window — see [`block_cap`] — so a fourth group is
-    /// correctly below the fold, and a test that asserted it was on
-    /// screen would be asserting the cap does not work.
+    /// A library built on three different things.
     fn a_mixed_library() -> Vec<crate::PresetEntry> {
         vec![
             look("Scanned torso", "torso-scan.ply"),
@@ -4400,7 +3852,7 @@ mod tests {
         ]
     }
 
-    /// The other three families, small enough to all fit.
+    /// Looks from elsewhere: shipped, installed, and one that does not say.
     fn a_shipped_library() -> Vec<crate::PresetEntry> {
         vec![
             crate::PresetEntry {
@@ -4435,7 +3887,7 @@ mod tests {
             )
         });
         let text = sheet.text();
-        for heading in ["clouds", "shapes", "attractors"] {
+        for heading in ["torso-scan.ply", "sphere", "Aizawa"] {
             assert!(text.contains(heading), "no '{heading}' heading: {text}");
         }
         // Each heading above the look it labels, or it is labelling the
@@ -4448,37 +3900,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("'{t}' was not painted: {text}"))
                 .rect
         };
-        // Each heading ahead of the look it labels, and behind the one
-        // before it. The headings flow with the tiles rather than sitting
-        // over them, so "ahead" is reading order — left to right, then
-        // down.
-        //
-        // Compared on trailing edges, and that is not arbitrary: egui
-        // lays a label inside a wrapped row out as a galley anchored at
-        // the *row's* origin with the indentation as leading space, so
-        // every heading in a row reports the same `left` and only its
-        // `right` says where the words actually end. Measured: the three
-        // headings all come back starting at x=14.
-        //
-        // Same-row is a tolerance rather than an exact edge, because a
-        // tile's name sits along its bottom and a heading at the middle
-        // of the row — the same row, a couple of points apart. A row is
-        // fifty-six, so the tolerance separates the two cases easily.
-        let before = |a: &str, b: &str| {
-            let (a, b) = (at(a), at(b));
-            if (a.bottom() - b.bottom()).abs() < TILE_H {
-                a.right() < b.right()
-            } else {
-                a.bottom() < b.bottom()
-            }
-        };
-        assert!(before("clouds", "Scanned torso"), "the clouds heading is not before its look");
-        assert!(before("Scanned torso", "shapes"), "a cloud look is not before the shapes");
-        assert!(before("shapes", "Bloom"), "the shapes heading is not before its look");
-        assert!(before("Bloom", "attractors"), "a shape is not before the attractors");
-        assert!(before("attractors", "Butterfly"), "the attractors heading is not before its look");
+        let before = |a: &str, b: &str| at(a).right() < at(b).right();
+        let order = ["torso-scan.ply", "Scanned torso", "sphere", "Bloom", "Aizawa", "Butterfly"];
+        for pair in order.windows(2) {
+            assert!(before(pair[0], pair[1]), "{} is not before {}", pair[0], pair[1]);
+        }
 
-        // The two families the first library has none of.
+        // The shipped looks, and one that does not say.
         let shipped = with_presets(a_shipped_library(), || {
             sheet_sized(
                 &mut macros,
@@ -4490,36 +3918,9 @@ mod tests {
             )
         });
         let text = shipped.text();
-        for heading in ["demo set", "built in", "unsorted"] {
+        for heading in ["built in", "electronic set", "other"] {
             assert!(text.contains(heading), "no '{heading}' heading: {text}");
         }
-    }
-
-    /// One family is a caption on the whole list, not a grouping — so it
-    /// is not drawn. A fresh install ships built-ins and nothing else,
-    /// and a lone "built in" heading over every look is a row of
-    /// vertical space spent saying nothing.
-    #[test]
-    fn one_family_gets_no_heading() {
-        let reg = registry();
-        let mut macros = Macros::default();
-        let library = vec![look("Bloom", "sphere"), look("Knotted", "knot")];
-        let sheet = with_presets(library, || {
-            sheet_sized(
-                &mut macros,
-                &reg,
-                &MidiView::default(),
-                None,
-                None,
-                vec2(1440.0, 900.0),
-            )
-        });
-        let text = sheet.text();
-        assert!(text.contains("Bloom"), "the looks are missing: {text}");
-        assert!(
-            !sheet.items.iter().any(|p| p.text.trim() == "shapes"),
-            "a lone family was still given a heading: {text}"
-        );
     }
 
     /// Grouping must not renumber anything. The slot is what
@@ -4549,8 +3950,8 @@ mod tests {
             .find(|p| p.text.trim() == "Scanned torso")
             .unwrap_or_else(|| panic!("the first preset is missing: {text}"));
         let tile = egui::Rect::from_min_max(
-            egui::pos2(name.rect.left() - 8.0, name.rect.bottom() - TILE_H),
-            egui::pos2(name.rect.left() - 8.0 + TILE_W, name.rect.bottom() + 6.0),
+            egui::pos2(name.rect.left() - 8.0, name.rect.bottom() - crate::desk::TILE.y),
+            egui::pos2(name.rect.left() - 8.0 + crate::desk::TILE.x, name.rect.bottom() + 6.0),
         );
         assert!(
             sheet
@@ -4671,6 +4072,7 @@ mod tests {
                 ..Default::default()
             });
             let state = PerformanceState {
+                more: SHEET_MORE.with(std::cell::Cell::get),
                 project: "Show 1",
                 record_countdown: None,
                 decks: &[],
@@ -4699,7 +4101,7 @@ mod tests {
             let mut runs = Vec::new();
             for c in &out.shapes {
                 let mut found = Vec::new();
-                collect_text(&c.shape, &mut found);
+                collect_text(c, &mut found);
                 runs.extend(found.into_iter().map(|p| (p.text, p.rect.center())));
             }
             (actions, runs)
@@ -4891,7 +4293,8 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
         let mut macros = Macros::default();
-        let size = vec2(1440.0, 900.0);
+        // Tall enough that the layers are not below the fold of More.
+        let size = vec2(1440.0, 1300.0);
 
         let mut frame = |click: Option<egui::Pos2>| -> Vec<(String, egui::Rect)> {
             let audio = AudioView::default();
@@ -4899,6 +4302,7 @@ mod tests {
             let grid = crate::grid_view::GridView::default();
             let midi = MidiView::default();
             let state = PerformanceState {
+                more: SHEET_MORE.with(std::cell::Cell::get),
                 project: "Show 1",
                 record_countdown: None,
             decks: &[],
@@ -4942,7 +4346,7 @@ mod tests {
             let out = ctx.end_pass();
             let mut items = Vec::new();
             for p in &out.shapes {
-                collect_text(&p.shape, &mut items);
+                collect_text(p, &mut items);
             }
             items.into_iter().map(|p| (p.text, p.rect)).collect()
         };
@@ -4951,7 +4355,7 @@ mod tests {
         let painted = frame(None);
         let joined: Vec<&str> = painted.iter().map(|(t, _)| t.trim()).collect();
         assert!(
-            joined.contains(&"LAYERS"),
+            joined.contains(&"Layers"),
             "the layers section is invisible with nothing on: {joined:?}"
         );
         let start = painted
@@ -5009,7 +4413,7 @@ mod tests {
             let out = ctx.end_pass();
             items.clear();
             for p in &out.shapes {
-                collect_text(&p.shape, &mut items);
+                collect_text(p, &mut items);
             }
         }
         let painted: Vec<String> = items.iter().map(|p| p.text.trim().to_string()).collect();
@@ -5298,6 +4702,7 @@ mod tests {
             let grid = crate::grid_view::GridView::default();
             let midi = MidiView::default();
             let state = PerformanceState {
+                more: SHEET_MORE.with(std::cell::Cell::get),
                 project: "Show 1",
                 record_countdown: None,
                 decks: &decks,
@@ -5441,6 +4846,7 @@ mod tests {
             let grid = crate::grid_view::GridView::default();
             let midi = MidiView::default();
             let state = PerformanceState {
+                more: SHEET_MORE.with(std::cell::Cell::get),
                 project: "Show 1",
                 record_countdown: None,
                 decks: &decks,
@@ -5514,7 +4920,7 @@ mod tests {
         }
         let plus = painted_now
             .iter()
-            .find(|(t, _)| t.trim() == "+")
+            .rfind(|(t, _)| t.trim() == "+")
             .map(|(_, p)| *p)
             .expect("no + button beside the deck chips");
 
@@ -5577,6 +4983,7 @@ mod tests {
             let grid = crate::grid_view::GridView::default();
             let midi = MidiView::default();
             let state = PerformanceState {
+                more: SHEET_MORE.with(std::cell::Cell::get),
                 project: "Show 1",
                 record_countdown: None,
                 decks: &decks,
@@ -5753,8 +5160,8 @@ mod tests {
             // stayed within the window the whole time, it just wrapped at
             // the window's width instead of the column's and painted
             // itself across the output pane.
-            let desk = size.x >= DESK_MIN_W;
-            let right = PAD + column_width(size.x - PAD * 2.0, desk);
+            let beside = size.x >= crate::desk::SIDE_BY_SIDE;
+            let right = if beside { size.x - 300.0 } else { size.x };
             // And what it does paint stays inside its column.
             let spilled: Vec<&str> = sheet
                 .items
@@ -5857,15 +5264,28 @@ mod tests {
     /// emitted inside a `Shape::Vec` — which is most of what a widget
     /// draws — so "this text is not painted" was a claim the harness
     /// could not actually make.
-    fn collect_text(shape: &egui::Shape, out: &mut Vec<Painted>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, out)),
-            egui::Shape::Text(t) => out.push(Painted {
-                text: painted(&t.galley),
-                rect: egui::Rect::from_min_size(t.pos, t.galley.rect.size()),
-            }),
-            _ => {}
+    ///
+    /// Only what can be seen of it: a row scrolled out of its list is laid
+    /// out and not drawn, and what a list cuts off is not on the screen. A
+    /// clip that reaches the window's own edge forgives nothing, so a run
+    /// past that edge still counts as outside.
+    fn collect_text(painted_shape: &egui::epaint::ClippedShape, out: &mut Vec<Painted>) {
+        fn walk(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<Painted>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                egui::Shape::Text(t) => {
+                    // Right-aligned and centred text hangs off its position
+                    // to the left, which the galley's own rect knows.
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    let seen = rect.intersect(clip);
+                    if seen.is_positive() || rect.size().min_elem() <= 0.0 {
+                        out.push(Painted { text: painted(&t.galley), rect: seen });
+                    }
+                }
+                _ => {}
+            }
         }
+        walk(&painted_shape.shape, painted_shape.clip_rect, out);
     }
 
     fn render_sized(
@@ -5904,6 +5324,7 @@ mod tests {
         let grid = crate::grid_view::GridView::default();
         let decks = SHEET_DECKS.with(|f| f.borrow().clone());
         let state = PerformanceState {
+            more: SHEET_MORE.with(std::cell::Cell::get),
             project: "Show 1",
             record_countdown: None,
             decks: &decks,
@@ -5949,7 +5370,7 @@ mod tests {
             images = 0;
             fills.clear();
             for p in &out.shapes {
-                collect_text(&p.shape, &mut items);
+                collect_text(p, &mut items);
                 count_images(&p.shape, &mut images);
                 collect_fills(&p.shape, &mut fills);
             }
@@ -5976,6 +5397,7 @@ mod tests {
         let grid = crate::grid_view::GridView::default();
         let midi = MidiView::default();
         let state = PerformanceState {
+            more: SHEET_MORE.with(std::cell::Cell::get),
             project: "Show 1",
             record_countdown: None,
             decks: &[],
@@ -6052,6 +5474,7 @@ mod tests {
         let grid = crate::grid_view::GridView::default();
         let midi = MidiView::default();
         let state = PerformanceState {
+            more: SHEET_MORE.with(std::cell::Cell::get),
             project: "Show 1",
             record_countdown: None,
             decks: &[],
@@ -6125,6 +5548,7 @@ mod tests {
             DeckChip { name: "encore".into(), ..Default::default() },
         ];
         let state = PerformanceState {
+            more: SHEET_MORE.with(std::cell::Cell::get),
             project: "Show 1",
             record_countdown: None,
             decks: &decks,
@@ -6171,21 +5595,11 @@ mod tests {
             .collect()
     }
 
-    /// Standing sections down must settle, and must keep the punches.
-    ///
-    /// The old rule stood PUNCH, LAYERS and PRESETS down together the
-    /// frame the faders starved, and brought them back on a fixed height
-    /// floor — so above that floor, with a filled gravity grid and a deck
-    /// row, the flag flipped every frame and the top of the screen
-    /// flickered between two layouts. And at the size the app used to
-    /// open at, the punches went with everything else. Now the layers and
-    /// the tiles go first and the punch row last, each step measured and
-    /// only undone once there is room to spare — so this runs the layout
-    /// for a dozen frames at the sizes that misbehaved and asks that the
-    /// last frames agree with each other, that PUNCH stayed, and that
-    /// something on screen says what a taller window would bring back.
+    /// With everything open and filled, the layout holds still, and the
+    /// things a hand is on are there at every size: the punches, a look and
+    /// the master. What More holds scrolls instead of pushing them off.
     #[test]
-    fn standing_down_settles_and_keeps_the_punch_row() {
+    fn a_full_stage_settles_and_keeps_the_punches() {
         let reg = registry();
         let gravity = crate::grid_view::GridView {
             names: (0..16).map(|i| Some(format!("well {i}"))).collect(),
@@ -6193,16 +5607,7 @@ mod tests {
             midi: vec![None; 16],
             ..Default::default()
         };
-        // The punch row holds down to the size the app used to open at.
-        // At the floor the layout is asked to hold, 1024x640, it cannot:
-        // a deck row, two full grids and the faders leave no room for it,
-        // and then the one thing owed is a line saying so.
-        for (w, h, punch) in [
-            (1280.0, 800.0, true),
-            (1366.0, 768.0, true),
-            (1280.0, 720.0, true),
-            (1024.0, 640.0, false),
-        ] {
+        for (w, h) in [(1440.0, 900.0), (1280.0, 800.0), (1366.0, 768.0), (1280.0, 720.0), (1024.0, 640.0)] {
             let frames = frames_with(&reg, Some(&gravity), vec2(w, h), 12);
             let tail = &frames[6..];
             assert!(
@@ -6212,27 +5617,66 @@ mod tests {
                 tail[1]
             );
             let last = tail.last().unwrap();
-            assert!(last.contains("MASTER"), "at {w}x{h} the master stood down: {last}");
-            if punch {
-                assert!(last.contains("PUNCH"), "at {w}x{h} the punch row stood down: {last}");
-            } else {
-                assert!(
-                    last.contains("taller window → punch"),
-                    "at {w}x{h} the punch row stood down and nothing said so: {last}"
-                );
-            }
-            if !last.contains("PRESETS") {
-                assert!(
-                    last.contains("taller window"),
-                    "at {w}x{h} the tiles stood down and nothing said so: {last}"
-                );
+            for want in ["MASTER", "Hold for a moment", "Flash", "Looks", "Less"] {
+                assert!(last.contains(want), "at {w}x{h} there is no {want}: {last}");
             }
         }
-        // And with room to spare, nothing stands down at all.
-        let full = frames_with(&reg, Some(&gravity), vec2(1440.0, 900.0), 12);
-        let last = full.last().unwrap();
-        assert!(last.contains("PRESETS") && last.contains("PUNCH"), "{last}");
-        assert!(!last.contains("taller window"), "a roomy window still apologised: {last}");
+    }
+
+    /// The top line never prints one thing over another.
+    #[test]
+    fn the_top_line_does_not_overlap() {
+        let reg = registry();
+        for w in [390.0, 420.0, 600.0, 800.0, 830.0, 1024.0, 1440.0] {
+            let sheet = sheet_sized(
+                &mut Macros::default(),
+                &reg,
+                &MidiView::default(),
+                None,
+                None,
+                vec2(w, 900.0),
+            );
+            let top: Vec<_> = sheet
+                .items
+                .iter()
+                .filter(|p| p.rect.bottom() < 75.0 && !p.text.trim().is_empty())
+                .collect();
+            for (i, a) in top.iter().enumerate() {
+                for b in &top[i + 1..] {
+                    let over = a.rect.shrink(1.0).intersect(b.rect.shrink(1.0));
+                    assert!(!over.is_positive(), "at {w}: '{}' over '{}'", a.text, b.text);
+                }
+            }
+        }
+    }
+
+    /// Play opens calm: the picture, the looks, the moments, the faders and
+    /// the master. The rest is one press away, and opening it moves none of
+    /// what was there.
+    #[test]
+    fn play_opens_calm_and_more_moves_nothing() {
+        let reg = registry();
+        let mut macros = Macros::default();
+        macros.set(0, Some("/particles/size".to_string()));
+        let decks: Vec<DeckChip> = (1..=20).map(|n| chip(&format!("song {n}"))).collect();
+        let mut stage = |more: bool| {
+            SHEET_MORE.with(|m| m.set(more));
+            let sheet = with_decks(decks.clone(), || {
+                sheet_sized(&mut macros, &reg, &MidiView::default(), None, None, vec2(1440.0, 900.0))
+            });
+            SHEET_MORE.with(|m| m.set(true));
+            sheet
+        };
+        let (calm, open) = (stage(false), stage(true));
+        for away in ["Set list", "Scenes", "Layers", "store", "learn"] {
+            assert!(!calm.items.iter().any(|p| p.text.trim() == away), "{away} is on the calm screen: {}", calm.text());
+        }
+        assert!(open.text().contains("Set list") && open.text().contains("Scenes"));
+        for kept in ["Hold for a moment", "Looks", "Slow bloom", "Your faders", "size", "MASTER"] {
+            let at = |s: &Sheet| s.items.iter().find(|p| p.text.trim() == kept).map(|p| p.rect);
+            assert!(at(&calm).is_some(), "no {kept}: {}", calm.text());
+            assert_eq!(at(&calm), at(&open), "{kept} moved when More opened");
+        }
     }
 
     /// Draw the layout with a gravity grid in a given state, and return
@@ -6245,6 +5689,7 @@ mod tests {
         let grid = crate::grid_view::GridView::default();
         let midi = MidiView::default();
         let state = PerformanceState {
+            more: SHEET_MORE.with(std::cell::Cell::get),
             project: "Show 1",
             record_countdown: None,
             decks: &[],
@@ -6269,7 +5714,7 @@ mod tests {
             graph: None,
         };
         let mut macros = Macros::default();
-        let size = vec2(1280.0, 900.0);
+        let size = vec2(1280.0, 1400.0);
         let mut text = String::new();
         for i in 0..8 {
             ctx.begin_pass(egui::RawInput {
@@ -6305,9 +5750,9 @@ mod tests {
         let reg = registry();
         let empty = crate::grid_view::GridView::default();
         let text = render_with_gravity(&reg, &empty);
-        assert!(text.contains("GRAVITY"), "the gravity section vanished: {text}");
+        assert!(text.contains("Gravity"), "the gravity section vanished: {text}");
         assert!(
-            text.contains("capture"),
+            text.contains("Keep this gravity"),
             "an empty gravity row offers no way to fill it: {text}"
         );
 
@@ -6446,9 +5891,9 @@ mod tests {
     fn the_layer_strip_teaches_when_idle_and_controls_when_live() {
         let reg = registry();
         let mut macros = Macros::default();
-        let idle = render(&mut macros, &reg);
+        let idle = render_at_size(&mut macros, &reg, vec2(1440.0, 1300.0));
         assert!(
-            idle.contains("LAYERS"),
+            idle.contains("Layers"),
             "the strip is invisible with every layer off: {idle}"
         );
         // The teaching state, not the control state: no blend mode, no
@@ -6459,8 +5904,8 @@ mod tests {
         );
 
         reg.set_by_addr("/l1/kind", 1.0);
-        let on = render(&mut macros, &reg);
-        assert!(on.contains("LAYERS"), "no strip with a layer on: {on}");
+        let on = render_at_size(&mut macros, &reg, vec2(1440.0, 1300.0));
+        assert!(on.contains("Layers"), "no strip with a layer on: {on}");
         assert!(
             on.contains("rings"),
             "the strip does not name the layer's generator: {on}"
@@ -6552,10 +5997,10 @@ mod tests {
         // The punch row draws for whichever gestures the registry has —
         // and only those, so a build without a punch param shows no
         // phantom button.
-        assert!(text.contains("PUNCH"), "punch section missing: {text}");
-        assert!(text.contains("FLASH"), "flash button missing: {text}");
-        assert!(text.contains("STROBE"), "strobe button missing: {text}");
-        assert!(!text.contains("BLACK"), "a button drew without its parameter: {text}");
+        assert!(text.contains("Hold for a moment"), "punch section missing: {text}");
+        assert!(text.contains("Flash"), "flash button missing: {text}");
+        assert!(text.contains("Strobe"), "strobe button missing: {text}");
+        assert!(!text.contains("Black"), "a button drew without its parameter: {text}");
         // The stale slot renders as an empty placeholder rather than
         // vanishing, so the fader layout does not reflow mid-set.
         assert!(
@@ -6603,10 +6048,10 @@ mod tests {
             .find(|p| p.text.trim() == "Slow bloom")
             .unwrap_or_else(|| panic!("the first preset's name was not painted: {text}"));
         // The caption sits along the bottom of the tile, so the tile is
-        // the box of TILE_W x TILE_H that ends just under the name.
+        // the box of crate::desk::TILE.x x crate::desk::TILE.y that ends just under the name.
         let tile = egui::Rect::from_min_max(
-            egui::pos2(name.rect.left() - 8.0, name.rect.bottom() - TILE_H),
-            egui::pos2(name.rect.left() - 8.0 + TILE_W, name.rect.bottom() + 6.0),
+            egui::pos2(name.rect.left() - 8.0, name.rect.bottom() - crate::desk::TILE.y),
+            egui::pos2(name.rect.left() - 8.0 + crate::desk::TILE.x, name.rect.bottom() + 6.0),
         );
         assert!(
             sheet

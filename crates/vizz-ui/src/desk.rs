@@ -14,16 +14,15 @@ use vizz_design::{ink, radius, space, surface, text};
 
 /// Under this, the picture and the controls cannot stand side by side with
 /// either of them any use, and they stack instead.
-const SIDE_BY_SIDE: f32 = 820.0;
+pub(crate) const SIDE_BY_SIDE: f32 = 820.0;
 /// The controls' column. Wide enough for a name, a slider, its number and
 /// its marks.
 const CONTROLS_W: f32 = 372.0;
 /// Below this there is no room for a row of pictures and a list of controls,
 /// and the controls are what a cramped window is open for.
-const STRIP_MIN_H: f32 = 560.0;
-/// The looks' tiles. Larger than the stage's: here they are how a look is
-/// chosen, there they are how one is fired.
-const TILE: egui::Vec2 = vec2(128.0, 72.0);
+pub(crate) const STRIP_MIN_H: f32 = 560.0;
+/// The looks' tiles, the same on both screens.
+pub(crate) const TILE: egui::Vec2 = vec2(128.0, 72.0);
 
 /// Which of the two screens is up.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,8 +84,17 @@ pub(crate) fn no_picture(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<egui::Rect>(picture_id()));
 }
 
-fn ground(fill: egui::Color32) -> egui::Frame {
+pub(crate) fn ground(fill: egui::Color32) -> egui::Frame {
     egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::same(space::SECTION as i8))
+}
+
+/// The column beside the picture. One panel for both screens, so the width
+/// it was dragged to in one is its width in the other.
+pub(crate) fn controls_column(screen: egui::Rect) -> egui::Panel {
+    egui::Panel::right("desk-controls")
+        .resizable(true)
+        .default_size(CONTROLS_W)
+        .size_range(300.0..=(screen.width() * 0.5).max(300.0))
 }
 
 /// Lay the window out: `top` along it, `controls` beside the picture or
@@ -115,11 +123,8 @@ pub(crate) fn lay_out(
         }
     };
     if screen.width() >= SIDE_BY_SIDE {
-        egui::Panel::right("desk-controls")
+        controls_column(screen)
             .frame(ground(surface::BASE))
-            .resizable(true)
-            .default_size(CONTROLS_W)
-            .size_range(300.0..=(screen.width() * 0.5).max(300.0))
             .show(&mut root, |ui| {
                 spot(ui, crate::guide::Spot::Controls);
                 controls(ui, actions);
@@ -127,7 +132,7 @@ pub(crate) fn lay_out(
         strip(&mut root, actions);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(surface::GROOVE))
-            .show(&mut root, |ui| picture(ui, state));
+            .show(&mut root, |ui| picture(ui, state.picture.map(|p| p.0), state.picture_aspect()));
         return;
     }
     // One above the other: the picture whole at the top, and never so tall
@@ -136,7 +141,7 @@ pub(crate) fn lay_out(
     egui::Panel::top("desk-picture")
         .frame(egui::Frame::NONE.fill(surface::GROOVE))
         .exact_size(tall)
-        .show(&mut root, |ui| picture(ui, state));
+        .show(&mut root, |ui| picture(ui, state.picture.map(|p| p.0), state.picture_aspect()));
     if screen.height() >= STRIP_MIN_H {
         egui::Panel::top("desk-looks-under")
             .frame(ground(surface::BASE))
@@ -155,10 +160,10 @@ fn spot(ui: &egui::Ui, spot: crate::guide::Spot) {
     crate::guide::here(ui.ctx(), spot, ui.max_rect().expand(space::SECTION));
 }
 
-fn picture(ui: &mut egui::Ui, state: &PanelState) {
+pub(crate) fn picture(ui: &mut egui::Ui, texture: Option<egui::TextureId>, aspect: f32) {
     let room = ui.available_rect_before_wrap();
-    let at = performance::letterbox(room, state.picture_aspect());
-    if let Some((texture, _)) = state.picture {
+    let at = performance::letterbox(room, aspect);
+    if let Some(texture) = texture {
         ui.painter().image(
             texture,
             at,
@@ -180,43 +185,16 @@ fn looks(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
         crate::panel::save_look(ui, state, actions);
     });
     ui.add_space(space::GAP);
-    let shown = egui::Id::new("desk-look-shown");
-    let arrived = ui.data(|d| d.get_temp::<Option<usize>>(shown)) != Some(state.preset_current);
-    ui.data_mut(|d| d.insert_temp(shown, state.preset_current));
-    // A wheel over a row that only goes sideways means sideways.
-    ui.style_mut().always_scroll_the_only_direction = true;
-    egui::ScrollArea::horizontal().id_salt("desk-looks").auto_shrink([false, true]).show(ui, |ui| {
-        let tiles = Tiles {
-            midi: &state.midi,
-            current: state.preset_current,
-            thumb_revision: state.thumb_revision,
-            pads: &state.grid.names,
-            size: TILE,
-            hint: "open",
-        };
-        let mut asked = PerformanceActions::default();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::INSET;
-            // Grouped by what each was built on. The number stays the look's
-            // own: it is what a key and a MIDI button address.
-            let mut group = None;
-            for i in crate::by_source(&state.presets) {
-                let look = &state.presets[i];
-                let source = look.source.as_deref().unwrap_or("other");
-                if group != Some(source) {
-                    if group.replace(source).is_some() {
-                        ui.add_space(space::INSET);
-                    }
-                    ui.label(egui::RichText::new(source).size(text::CAPTION).color(ink::TERTIARY));
-                }
-                let family = performance::entry_family(look);
-                let tile =
-                    performance::preset_tile(ui, &tiles, &mut asked, i, look, family);
-                if arrived && state.preset_current == Some(i + 1) {
-                    tile.scroll_to_me(None);
-                }
-            }
-        });
+    let mut asked = PerformanceActions::default();
+    let tiles = Tiles {
+        midi: &state.midi,
+        current: state.preset_current,
+        thumb_revision: state.thumb_revision,
+        pads: &state.grid.names,
+        size: TILE,
+        hint: "open",
+    };
+    look_tiles(ui, &tiles, &state.presets, &mut asked);
         if let Some(slot) = asked.preset_slot {
             actions.preset_load = state.presets.get(slot as usize - 1).map(|p| p.name.clone());
         }
@@ -238,10 +216,48 @@ fn looks(ui: &mut egui::Ui, state: &PanelState, actions: &mut PanelActions) {
         if asked.clear_slot_binding.is_some() {
             actions.clear_slot_binding = asked.clear_slot_binding;
         }
-    });
     let mut at = ui.min_rect();
     at.min.y = top;
     crate::guide::here(ui.ctx(), crate::guide::Spot::Looks, at.expand(space::INSET));
+}
+
+/// One row of looks, scrolled to the one that has just come up.
+pub(crate) fn look_tiles(
+    ui: &mut egui::Ui,
+    tiles: &Tiles<'_>,
+    looks: &[crate::PresetEntry],
+    asked: &mut PerformanceActions,
+) {
+    let shown = egui::Id::new("desk-look-shown");
+    let arrived = ui.data(|d| d.get_temp::<Option<usize>>(shown)) != Some(tiles.current);
+    ui.data_mut(|d| d.insert_temp(shown, tiles.current));
+    // A wheel over a row that only goes sideways means sideways.
+    let before = ui.style().always_scroll_the_only_direction;
+    ui.style_mut().always_scroll_the_only_direction = true;
+    egui::ScrollArea::horizontal().id_salt("desk-looks").auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::INSET;
+            // Grouped by what each was built on. The number stays the look's
+            // own: it is what a key and a MIDI button address.
+            let mut group = None;
+            for i in crate::by_source(looks) {
+                let look = &looks[i];
+                let source = look.source.as_deref().unwrap_or("other");
+                if group != Some(source) {
+                    if group.replace(source).is_some() {
+                        ui.add_space(space::INSET);
+                    }
+                    ui.label(egui::RichText::new(source).size(text::CAPTION).color(ink::TERTIARY));
+                }
+                let family = performance::entry_family(look);
+                let tile = performance::preset_tile(ui, tiles, asked, i, look, family);
+                if arrived && tiles.current == Some(i + 1) {
+                    tile.scroll_to_me(None);
+                }
+            }
+        });
+    });
+    ui.style_mut().always_scroll_the_only_direction = before;
 }
 
 #[cfg(test)]
